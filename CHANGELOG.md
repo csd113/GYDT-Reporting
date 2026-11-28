@@ -1,6 +1,6 @@
 # Release notes
 
-## Unreleased
+## 1.0.7
 
 - Added a searchable **Purchase city** field, separate from the testing site.
   Imports use the existing **City** field on the WordPress Test Result.
