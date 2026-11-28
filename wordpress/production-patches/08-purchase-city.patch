@@ -1,0 +1,32 @@
+diff --git a/contract.php b/contract.php
+index 905be58..fc0b081 100644
+--- a/contract.php
++++ b/contract.php
+@@ -163,11 +163,14 @@ final class Package
+     {
+         $data = self::object($payload, 'This sample ZIP', self::REQUIRED_SAMPLE_FIELDS + self::STRIPS, [
+             'sold_as_other', 'colour_other', 'texture_other', 'pill_shape_other', 'pill_shape',
+-            'advertse_events_yes_other', 'notes',
++            'advertse_events_yes_other', 'notes', 'city',
+         ]);
+
+         self::text($data['submission_number'], 200, 'Submission number');
+         self::text($data['client'], 255, 'Sample code');
++        if (array_key_exists('city', $data)) {
++            self::text($data['city'], 255, 'Purchase city');
++        }
+         if (!is_int($data['visit']) || $data['visit'] < 1 || $data['visit'] > 2147483647) {
+             throw new Rejection('Visit must be a positive integer within the supported range.');
+         }
+diff --git a/import.php b/import.php
+index 12da290..29bc62b 100644
+--- a/import.php
++++ b/import.php
+@@ -180,6 +180,7 @@ final class Import
+         if (!function_exists('acf_get_field_groups') || !function_exists('acf_get_fields') || !function_exists('update_field')) {
+             throw new Rejection('The Test Results editor fields are unavailable.');
+         }
++        // Older exports omit City. Preserve their default without changing the testing site.
+         $data += ['sample_collection' => 'walk-in', 'province' => 'BC', 'city' => 'Vancouver'];
+         if ($data['adverse_events'] === 'yes') {
+             $data['adverse_events_yes'] = isset($data['advertse_events_yes_other']) ? ['other'] : [];

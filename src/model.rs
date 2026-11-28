@@ -85,6 +85,7 @@ pub struct Sample {
     pub site: CollectionSite,
     pub analysis_date: Date,
     pub collection_date: Date,
+    pub purchase_city: Option<String>,
     pub expected_substance: Substance,
     pub sold_as_other: Option<String>,
     pub results: Vec<DetectedResult>,
@@ -133,4 +134,12 @@ pub const fn live_textures() -> &'static [&'static str] {
         "Tablet",
         "other",
     ]
+}
+
+/// Historic purchase-city default, independent of the testing site.
+pub const DEFAULT_PURCHASE_CITY: &str = "Vancouver";
+
+/// Exact City choice values from the `WordPress` ACF field export.
+pub fn purchase_cities() -> impl Iterator<Item = &'static str> {
+    include_str!("../data/purchase-cities.txt").lines()
 }

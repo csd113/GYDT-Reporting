@@ -37,6 +37,8 @@ def main(directory, catalogue_path):
             "adverse_events": "na",
             **dict.fromkeys(("fent_strip", "benzo", "medetomidine", "lysergamide_strip"), "Not Used"),
         }
+        if opus:
+            payload["city"] = "Burnaby"
         files = {
             "test_data.json": json.dumps(payload).encode("ascii"),
             title + (".jpg" if opus else ".JPEG"): jpeg(),

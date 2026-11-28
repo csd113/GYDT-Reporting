@@ -5,6 +5,10 @@ installer and checksum from [GYDT Sample Reporting Releases](https://github.com/
 Desktop v1.0.4 or newer requires production importer v1.0.4 or newer to upload ZIPs containing
 OPUS spectra. Older ZIPs without spectra remain supported.
 
+Purchase city overrides require the matching importer. It writes to the existing
+**City** selector on the Test Result using the site's supported choices, not to
+a new field. ZIPs that omit the city retain the Vancouver default.
+
 Starting with v1.0.5, new OPUS imports use the existing **Spectra File** field on the Test
 Result and appear in the Media Library like manual uploads. They are not
 staff-only by default. If the site allows direct access to media URLs, a

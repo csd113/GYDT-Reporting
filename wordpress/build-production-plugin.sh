@@ -23,7 +23,7 @@ plugin=gydt-sample-results-importer
 UNZIP= UNZIPOPT= unzip -q "$baseline" -d "$stage"
 (
     cd "$stage/$plugin"
-    for patch in 01-private-spectra 02-shared-uploads 03-canonical-jpg 04-version 05-updater 06-rollover-boundary 07-native-spectra; do
+    for patch in 01-private-spectra 02-shared-uploads 03-canonical-jpg 04-version 05-updater 06-rollover-boundary 07-native-spectra 08-purchase-city; do
         git apply --unidiff-zero "$source_dir/production-patches/$patch.patch"
     done
     cp "$source_dir/production-patches/updater.php" updater.php

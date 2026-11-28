@@ -303,6 +303,8 @@ pub(super) struct Draft {
     pub(super) site: Site,
     pub(super) analysis_date: String,
     pub(super) collection_date: String,
+    #[serde(default)]
+    pub(super) purchase_city: Option<String>,
     pub(super) expected: Option<Selection>,
     pub(super) sold_as_other: String,
     pub(super) rows: Vec<ResultRow>,
@@ -336,6 +338,7 @@ impl Draft {
             site,
             analysis_date: day.to_string(),
             collection_date: day.to_string(),
+            purchase_city: None,
             expected: None,
             sold_as_other: String::new(),
             rows: vec![ResultRow::default()],
@@ -442,6 +445,7 @@ impl Draft {
             analysis_date: valid_date(&self.analysis_date).ok_or("Invalid analysis date.")?,
             collection_date: valid_date(&self.collection_date)
                 .ok_or("Enter a date as YYYY-MM-DD.")?,
+            purchase_city: self.purchase_city.clone(),
             expected_substance: self.expected.ok_or("Choose an expected substance.")?.into(),
             sold_as_other: optional_text(&self.sold_as_other),
             results: self

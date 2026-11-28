@@ -1,5 +1,11 @@
 # Release notes
 
+## Unreleased
+
+- Added a searchable **Purchase city** field, separate from the testing site.
+  Imports use the existing **City** field on the WordPress Test Result.
+  Vancouver remains the default, including for earlier ZIPs.
+
 ## 1.0.6
 
 ### Desktop app

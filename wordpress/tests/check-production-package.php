@@ -16,6 +16,9 @@ foreach (['synthetic-legacy-jpg.zip' => false, 'synthetic-opus-and-jpg.zip' => t
     $path = $argv[2] . '/' . $name;
     $archive = new Archive($path, Archive::MAX_ZIP);
     $package = Package::load($path, Archive::MAX_ZIP);
+    if (($package->data['city'] ?? null) !== ($opus ? 'Burnaby' : null)) {
+        throw new RuntimeException('The production importer did not preserve the optional purchase city.');
+    }
     $jpeg = array_values(array_filter($archive->names(), static fn (string $file): bool => in_array(strtolower(pathinfo($file, PATHINFO_EXTENSION)), ['jpg', 'jpeg'], true)));
     if (count($jpeg) !== 1 || $package->photo !== $archive->read($jpeg[0])) {
         throw new RuntimeException('The production importer did not preserve the JPEG bytes.');

@@ -48,6 +48,7 @@ fn sample(title: &str, site: CollectionSite) -> TestResult<Sample> {
         site,
         analysis_date: "2026-11-21".parse()?,
         collection_date: "2026-11-19".parse()?,
+        purchase_city: None,
         expected_substance: Substance::Other,
         sold_as_other: Some("synthetic expected label".into()),
         results: vec![
@@ -1091,5 +1092,48 @@ fn stage_synthetic_wordpress_fixtures() -> TestResult {
     )?
     .write(path, None)?;
     single(EAST, &catalogue)?.write(path, None)?;
+    Ok(())
+}
+
+#[test]
+fn purchase_city_uses_an_exact_wordpress_choice_without_changing_the_testing_site() -> TestResult {
+    let catalogue = Catalogue::bundled()?;
+    let mut sample = sample(FIRST, CollectionSite::ExampleWest)?;
+    sample.purchase_city = Some("Burnaby".into());
+    let output = tempdir()?;
+    prepare_export(
+        std::slice::from_mut(&mut sample),
+        &catalogue,
+        request(Contact::WordPressOnly)?,
+    )?
+    .write(output.path(), None)?;
+    let mut archive = ZipArchive::new(File::open(output.path().join(format!("{FIRST}.zip")))?)?;
+    let payload: Value = serde_json::from_slice(&read_member(&mut archive, "test_data.json")?)?;
+    assert_eq!(payload.get("city"), Some(&Value::from("Burnaby")));
+    assert_eq!(payload.get("site"), Some(&Value::from("fixture-west")));
+
+    sample.purchase_city = Some("Vancouver".into());
+    let default_output = tempdir()?;
+    prepare_export(
+        std::slice::from_mut(&mut sample),
+        &catalogue,
+        request(Contact::WordPressOnly)?,
+    )?
+    .write(default_output.path(), None)?;
+    assert!(
+        verify_zip(default_output.path(), &sample, None)?
+            .get("city")
+            .is_none()
+    );
+
+    sample.purchase_city = Some("not a WordPress city".into());
+    assert!(
+        prepare_export(
+            std::slice::from_mut(&mut sample),
+            &catalogue,
+            request(Contact::WordPressOnly)?,
+        )
+        .is_err()
+    );
     Ok(())
 }

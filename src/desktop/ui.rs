@@ -1300,6 +1300,7 @@ fn right_column(
         &mut draft.site,
         profile,
     );
+    purchase_city_field(ui, draft);
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 8.0;
         ui.add_space(8.0);
@@ -1977,6 +1978,80 @@ fn site_field(
             },
         )
     })
+}
+
+fn purchase_city_field(ui: &mut Ui, draft: &mut Draft) {
+    use gydt_results_compiler::{DEFAULT_PURCHASE_CITY, purchase_cities};
+
+    static CITIES: std::sync::LazyLock<Vec<(&str, String)>> = std::sync::LazyLock::new(|| {
+        purchase_cities()
+            .map(|city| (city, city.to_lowercase()))
+            .collect()
+    });
+    let current = draft
+        .purchase_city
+        .as_deref()
+        .unwrap_or(DEFAULT_PURCHASE_CITY);
+    let id = ui.make_persistent_id(("purchase-city-search", draft.id));
+    let mut chosen = None;
+    field_group(ui, "Purchase city", "", |ui| {
+        combo_control(
+            ui,
+            "Purchase city",
+            current,
+            ui.available_width(),
+            false,
+            |ui, button| {
+                if button.clicked() {
+                    ui.data_mut(|data| data.remove::<String>(id));
+                }
+                substance_popup(ui, button, |ui, height| {
+                    let saved = ui.data_mut(|data| data.get_temp::<String>(id));
+                    let first_frame = saved.is_none();
+                    let mut query = saved.unwrap_or_default();
+                    let search =
+                        ui.add(TextEdit::singleline(&mut query).hint_text("Search cities"));
+                    if first_frame {
+                        search.request_focus();
+                    }
+                    let needle = query.trim().to_lowercase();
+                    let choices: Vec<_> = CITIES
+                        .iter()
+                        .filter(|(_, lower)| lower.contains(&needle))
+                        .map(|(city, _)| *city)
+                        .collect();
+                    if choices.is_empty() {
+                        ui.label("No matching cities.");
+                    } else {
+                        let scroll =
+                            ScrollArea::vertical().max_height((height - 36.0).clamp(24.0, 216.0));
+                        let scroll = if search.changed() {
+                            scroll.vertical_scroll_offset(0.0)
+                        } else {
+                            scroll
+                        };
+                        scroll.show_rows(
+                            ui,
+                            ui.spacing().interact_size.y,
+                            choices.len(),
+                            |ui, range| {
+                                for &city in choices.get(range).unwrap_or_default() {
+                                    if ui.selectable_label(current == city, city).clicked() {
+                                        chosen = Some(city);
+                                        ui.close();
+                                    }
+                                }
+                            },
+                        );
+                    }
+                    ui.data_mut(|data| data.insert_temp(id, query));
+                });
+            },
+        )
+    });
+    if let Some(city) = chosen {
+        draft.purchase_city = (city != DEFAULT_PURCHASE_CITY).then(|| city.to_owned());
+    }
 }
 
 fn string_field<'a>(

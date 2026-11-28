@@ -19,6 +19,7 @@ pub use model::{
     AdverseEvents, CollectionSite, Consumption, DEFAULT_SITE_CODE, DetectedResult, Percentage,
     Sample, StripResult, Strips, Substance, live_textures, new_sample_id,
 };
+pub use model::{DEFAULT_PURCHASE_CITY, purchase_cities};
 pub use opus::{MAX_OPUS_BYTES, OpusSource};
 pub use package::{
     Contact, ExportHistoryEntry, ExportRequest, PreparedExport, prepare_export,

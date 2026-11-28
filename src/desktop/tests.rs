@@ -167,6 +167,20 @@ fn desktop_file_name_preview_matches_single_sample_outputs() -> Result<()> {
 }
 
 #[test]
+fn purchase_city_survives_reopening_an_export() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let profile = fixture_profile()?;
+    let mut draft = make_sample()?;
+    draft.purchase_city = Some("Burnaby".into());
+    export_sample(&draft, &profile, folder.path())?;
+    let stem = format!("sample-{}", digest(draft.title.as_bytes()));
+    let restored = reopen(&folder.path().join(format!("{stem}.zip")), &profile)?;
+    assert_eq!(restored.purchase_city.as_deref(), Some("Burnaby"));
+    assert_eq!(restored.site, draft.site);
+    Ok(())
+}
+
+#[test]
 fn desktop_reopens_exported_zip_with_same_identity_and_no_contact() -> Result<()> {
     let folder = tempfile::tempdir()?;
     let catalogue = fixture_profile()?;

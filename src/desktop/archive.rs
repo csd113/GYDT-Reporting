@@ -415,6 +415,8 @@ struct Payload {
     site: String,
     analysis_date: String,
     collection_date: String,
+    #[serde(default, deserialize_with = "optional_string")]
+    city: Option<String>,
     expected_substance: String,
     #[serde(default, deserialize_with = "optional_string")]
     sold_as_other: Option<String>,
@@ -486,6 +488,9 @@ impl Payload {
             site,
             analysis_date: self.analysis_date,
             collection_date: self.collection_date,
+            purchase_city: self
+                .city
+                .filter(|city| city != gydt_results_compiler::DEFAULT_PURCHASE_CITY),
             expected: Some(expected),
             sold_as_other: self.sold_as_other.unwrap_or_default(),
             rows,
@@ -516,6 +521,11 @@ impl Payload {
     fn validate_details(&self) -> Result<()> {
         checked_text(&self.submission_number, 200, "submission number")?;
         checked_text(&self.client, 255, "code word")?;
+        if let Some(city) = &self.city
+            && !gydt_results_compiler::purchase_cities().any(|choice| choice == city)
+        {
+            return Err("The ZIP has an unsupported purchase city.".into());
+        }
         validate_optional(self.notes.as_deref(), true, 2000, "notes")?;
         let collection =
             valid_date(&self.collection_date).ok_or("The ZIP has an invalid collection date.")?;

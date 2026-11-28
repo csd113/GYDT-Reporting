@@ -128,6 +128,8 @@ pub(crate) struct Payload<'a> {
     site: &'a str,
     analysis_date: String,
     collection_date: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    city: Option<&'a str>,
     expected_substance: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     sold_as_other: Option<String>,
@@ -352,6 +354,16 @@ fn validate<'a>(
         255,
         expected_substance == "other",
     )?;
+    let city = sample
+        .purchase_city
+        .as_deref()
+        .map(|value| {
+            crate::purchase_cities()
+                .find(|&city| city == value)
+                .ok_or_else(|| invalid("purchase city", "Choose a city from the list."))
+        })
+        .transpose()?
+        .filter(|&value| value != crate::DEFAULT_PURCHASE_CITY);
     let results = detections(sample, catalogue)?;
     let colour = choice(&sample.colour, COLOURS, "sample colour")?;
     let texture = choice(&sample.texture, live_textures(), "sample texture")?;
@@ -376,6 +388,7 @@ fn validate<'a>(
         site,
         analysis_date: sample.analysis_date.to_string(),
         collection_date: sample.collection_date.to_string(),
+        city,
         expected_substance,
         sold_as_other,
         results,
