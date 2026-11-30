@@ -77,7 +77,7 @@ pub(super) struct Worker {
 }
 
 impl Worker {
-    pub(super) fn busy(&self) -> bool {
+    pub(super) const fn busy(&self) -> bool {
         self.rx.is_some()
     }
 

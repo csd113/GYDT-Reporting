@@ -97,12 +97,12 @@ impl Profile {
     }
 
     #[must_use]
-    pub fn catalogue(&self) -> &Catalogue {
+    pub const fn catalogue(&self) -> &Catalogue {
         &self.catalogue
     }
 
     #[must_use]
-    pub fn site(&self, site: CollectionSite) -> &SiteDefinition {
+    pub const fn site(&self, site: CollectionSite) -> &SiteDefinition {
         let [first, second] = &self.sites;
         match site {
             CollectionSite::ExampleEast => first,

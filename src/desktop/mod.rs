@@ -94,7 +94,7 @@ enum TabOrigin {
 }
 
 impl TabOrigin {
-    fn is_provisional(self) -> bool {
+    const fn is_provisional(self) -> bool {
         matches!(self, Self::Proposed | Self::SameVisit)
     }
 }

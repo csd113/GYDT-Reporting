@@ -6,8 +6,7 @@ use crate::{ExportError, sha256};
 
 const XML: &str = include_str!("../data/substances-catalog.xml");
 const WXR: &str = "http://wordpress.org/export/1.2/";
-pub(crate) const VERSION: &str =
-    "sha256:501794d785f8719a385dda374e4a47d81792d19135f26e863f214d9d6c4b86f8";
+const VERSION: &str = "sha256:501794d785f8719a385dda374e4a47d81792d19135f26e863f214d9d6c4b86f8";
 
 pub struct Catalogue {
     records: BTreeMap<u64, SubstanceRecord>,

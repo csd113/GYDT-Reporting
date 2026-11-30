@@ -79,7 +79,7 @@ pub enum ExportError {
     ZipIo(#[from] std::io::Error),
 }
 
-fn invalid(field: &'static str, reason: &'static str) -> ExportError {
+const fn invalid(field: &'static str, reason: &'static str) -> ExportError {
     ExportError::InvalidField { field, reason }
 }
 
