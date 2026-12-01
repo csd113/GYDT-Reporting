@@ -170,6 +170,19 @@ impl Plan {
         &self.drafts
     }
 
+    pub(super) fn published_drafts(&self, written: &[PathBuf]) -> impl Iterator<Item = &Draft> {
+        self.drafts.iter().filter(move |draft| {
+            // Each sample's ZIP is installed before its other outputs.
+            let name = format!(
+                "{}.zip",
+                filename_stem(&super::model::flat_text(&draft.title))
+            );
+            written
+                .iter()
+                .any(|path| path.file_name().is_some_and(|file| file == name.as_str()))
+        })
+    }
+
     pub(super) fn folder(&self) -> &Path {
         self.approved.directory()
     }
@@ -179,7 +192,7 @@ impl Plan {
         self.write_checked(|| Ok(()))
     }
 
-    fn write_checked(
+    pub(super) fn write_checked(
         &self,
         before_publish: impl FnOnce() -> io::Result<()>,
     ) -> std::result::Result<WriteSuccess, WriteError> {
@@ -370,6 +383,14 @@ pub(super) fn preview(draft: &Draft) -> Option<(String, Option<String>)> {
         .extension(&draft.address)
         .map(|ext| format!("{stem}.{ext}"));
     Some((format!("{stem}.zip"), client_draft))
+}
+
+pub(super) fn written_before_error(error: &WriteError) -> &[PathBuf] {
+    match error {
+        WriteError::Interrupted(failure) => &failure.written,
+        WriteError::Cleanup { failure, .. } => written_before_error(failure),
+        _ => &[],
+    }
 }
 
 pub(super) fn write_error(error: &WriteError) -> String {

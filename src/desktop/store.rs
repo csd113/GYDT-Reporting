@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
     io::{self, BufReader, BufWriter, Write as _},
     path::{Path, PathBuf},
@@ -195,8 +195,8 @@ impl Book {
             .ok_or_else(|| "The daily Visit counter has reached its limit.".into())
     }
 
-    pub(super) fn add_history(&mut self, draft: &Draft) {
-        if !self.history.iter().any(|entry| {
+    fn has_export(&self, draft: &Draft) -> bool {
+        self.history.iter().any(|entry| {
             (
                 entry.id,
                 entry.title.as_str(),
@@ -208,7 +208,11 @@ impl Book {
                 draft.site,
                 draft.analysis_date.as_str(),
             )
-        }) {
+        })
+    }
+
+    pub(super) fn add_history(&mut self, draft: &Draft) {
+        if !self.has_export(draft) {
             self.history.push(History::from_draft(draft));
         }
     }
@@ -223,19 +227,23 @@ pub(super) struct Record {
     pub(super) day: String,
     #[serde(default)]
     visit_claims: [u32; 2],
+    // Older records have no provenance. Keep their titles reserved.
+    #[serde(default)]
+    provisional_title: bool,
     // Earlier records stored the current Visit as form text.
     #[serde(default, skip_serializing, rename = "visit")]
     legacy_visit: String,
 }
 
-impl From<&Draft> for Record {
-    fn from(draft: &Draft) -> Self {
+impl Record {
+    pub(super) fn from_draft(draft: &Draft, book: &Book) -> Self {
         Self {
             id: draft.id,
             title: draft.tab_label().to_owned(),
             site: draft.site,
             day: draft.analysis_date.clone(),
             visit_claims: draft.visit_claims,
+            provisional_title: !book.has_export(draft),
             legacy_visit: String::new(),
         }
     }
@@ -407,8 +415,7 @@ fn save(path: &Path, value: &impl Serialize) -> Result<()> {
 
 #[derive(Default)]
 pub(super) struct Sequence {
-    assigned: HashMap<String, u64>,
-    scanned: Vec<String>,
+    published: HashMap<String, u64>,
     available: bool,
 }
 
@@ -416,47 +423,56 @@ impl Sequence {
     pub(super) fn scan(&mut self, folder: Option<&Path>) {
         let scanned = folder.map(scan_names).transpose();
         self.available = matches!(scanned, Ok(Some(_)));
-        self.scanned = scanned.ok().flatten().unwrap_or_default();
         // Retain previously verified numbers if a synced destination goes away.
-        for stem in &self.scanned {
-            if let Some((prefix, serial)) = split_title(stem) {
-                let highest = self.assigned.entry(prefix.to_owned()).or_default();
-                *highest = (*highest).max(serial);
-            }
+        for stem in scanned.ok().flatten().unwrap_or_default() {
+            self.observe_published(&stem);
         }
     }
 
-    pub(super) fn reserve(&mut self, title: &str) {
+    pub(super) fn observe_published(&mut self, title: &str) {
         if let Some((prefix, serial)) = split_title(title) {
-            let highest = self.assigned.entry(prefix.to_owned()).or_default();
+            let highest = self.published.entry(prefix.to_owned()).or_default();
             *highest = (*highest).max(serial);
         }
     }
 
-    pub(super) fn next(&mut self, prefix: &str, book: &Book, records: &[Record]) -> Option<String> {
-        let highest_saved = book
+    pub(super) fn next<'a>(
+        &self,
+        prefix: &str,
+        book: &Book,
+        records: &[Record],
+        open_titles: impl IntoIterator<Item = &'a str>,
+    ) -> Option<String> {
+        let serial_in_prefix = |title: &str| {
+            let (candidate, serial) = split_title(title)?;
+            (candidate == prefix).then_some(serial)
+        };
+        let highest = book
             .history
             .iter()
             .map(|entry| entry.title.as_str())
-            .chain(records.iter().map(|record| record.title.as_str()))
-            .filter(|title| title.starts_with(prefix))
-            .filter_map(|title| {
-                let (candidate, serial) = split_title(title)?;
-                (candidate == prefix).then_some(serial)
-            })
-            .max();
-        let highest = self
-            .assigned
-            .get(prefix)
-            .copied()
-            .into_iter()
-            .chain(highest_saved)
+            .chain(
+                records
+                    .iter()
+                    .filter(|record| !record.provisional_title)
+                    .map(|record| record.title.as_str()),
+            )
+            .filter_map(serial_in_prefix)
+            .chain(self.published.get(prefix).copied())
             .max();
         if highest.is_none() && !self.available {
             return None;
         }
-        let serial = highest.unwrap_or_default().checked_add(1)?;
-        self.assigned.insert(prefix.to_owned(), serial);
+        // Open tabs hold individual numbers, not a high-water mark. Closing
+        // one can free a gap without renumbering its open siblings.
+        let occupied: HashSet<_> = open_titles
+            .into_iter()
+            .filter_map(|title| serial_in_prefix(title.trim()))
+            .collect();
+        let mut serial = highest.unwrap_or_default().checked_add(1)?;
+        while occupied.contains(&serial) {
+            serial = serial.checked_add(1)?;
+        }
         Some(format!("{prefix}{serial:03}"))
     }
 }
