@@ -1969,9 +1969,10 @@ fn interrupted_batch_reserves_only_numbers_whose_zips_were_published() -> Result
     let Err(error) = plan.write_checked(|| fs::create_dir(&second_zip)) else {
         return Err("The synthetic interruption did not stop the batch".into());
     };
+    let published_zip = first_zip.canonicalize()?;
     assert_eq!(
         written_before_error(&error),
-        std::slice::from_ref(&first_zip)
+        std::slice::from_ref(&published_zip)
     );
     app.handle_export(&ctx, Event::Written(job, plan, Err(error)));
     assert!(matches!(
