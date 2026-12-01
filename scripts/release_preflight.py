@@ -18,6 +18,11 @@ from pathlib import Path
 TAG = re.compile(r"v(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})")
 ROOT = "https://github.com/csd113/GYDT-Reporting"
 MANIFEST = "SHA256SUMS.txt"
+# v1.0.8 changes only the desktop app. Require the byte-identical v1.0.7
+# production importer, not a repackaged or merely version-compatible ZIP.
+CARRIED_IMPORTER = {
+    "v1.0.8": ("1.0.7", "929b0b3822814438b91a77fc501d55dff093a6e6a660b7326d7c12780828d61d"),
+}
 MAX_BYTES = 64 * 1024 * 1024
 APP = "GYDT Sample Reporting"
 APP_EXE = APP + ".exe"
@@ -47,8 +52,12 @@ def names(tag):
     return (
         f"GYDT-Sample-Reporting-{tag}-macos-arm64.zip",
         f"GYDT-Sample-Reporting-{tag}-windows-x64.zip",
-        f"GYDT-Sample-Results-Importer-{tag}.zip",
+        f"GYDT-Sample-Results-Importer-v{importer_version(tag)}.zip",
     )
+
+
+def importer_version(tag):
+    return CARRIED_IMPORTER[tag][0] if tag in CARRIED_IMPORTER else tag[1:]
 
 
 def sha(path):
@@ -180,6 +189,16 @@ def check_zip(path, kind, version):
             wordpress(z, version)
 
 
+def check_asset(path, kind, tag):
+    require(path.name == names(tag)[kind], "Unexpected release asset filename.")
+    version = tag[1:]
+    if kind == 2:
+        version = importer_version(tag)
+        if tag in CARRIED_IMPORTER:
+            require(sha(path) == CARRIED_IMPORTER[tag][1], "Carried importer differs from the original release.")
+    check_zip(path, kind, version)
+
+
 def check(directory, tag):
     archives = names(tag)
     wanted = {*archives, MANIFEST}
@@ -201,7 +220,7 @@ def check(directory, tag):
     for kind, name in enumerate(archives):
         path = directory / name
         require(sha(path) == hashes[name], f"SHA-256 mismatch for {name}.")
-        check_zip(path, kind, tag[1:])
+        check_asset(path, kind, tag)
 
 
 class GitHubRedirect(urllib.request.HTTPRedirectHandler):

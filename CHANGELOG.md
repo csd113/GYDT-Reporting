@@ -1,5 +1,20 @@
 # Release notes
 
+## 1.0.8
+
+### Desktop app
+
+- Closing a blank sample tab or discarding an unexported draft frees its
+  submission number for reuse. Other open tabs keep their numbers.
+- Successfully published ZIPs keep their numbers, including ZIPs written
+  before an export was interrupted. Discarding a sample still keeps its
+  existing Visit number claim.
+
+### WordPress importer
+
+- The production importer is unchanged. The v1.0.7 installer is included
+  with these downloads. Existing v1.0.7 installs do not need an update.
+
 ## 1.0.7
 
 - Added a searchable **Purchase city** field, separate from the testing site.
