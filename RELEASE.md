@@ -1,7 +1,7 @@
 # GYDT release checklist
 
-Every GYDT release includes all three functional installers at the same
-version, even when a component has no code changes. Use the tag `vX.Y.Z`
+Every GYDT release includes all three functional installers. Versions match
+unless the release explicitly carries an unchanged importer. Use the tag `vX.Y.Z`
 and these exact artifact names.
 
 - `GYDT-Sample-Reporting-vX.Y.Z-macos-arm64.zip` (Apple Silicon app)
@@ -9,10 +9,15 @@ and these exact artifact names.
 - `GYDT-Sample-Results-Importer-vX.Y.Z.zip` (full production WordPress plugin)
 - `SHA256SUMS.txt` (one lowercase SHA-256 and two spaces before each exact ZIP name)
 
+For v1.0.8, include the exact published v1.0.7 production importer ZIP with
+its original filename. The release gate checks its SHA-256 against the prior
+release as well as the new manifest. Do not rebuild the unchanged importer.
+
 ## Before publication
 
 1. Build from the intended release source. Match the Cargo version, macOS
-   bundle version, Windows executable version, and WordPress plugin Version.
+   bundle version and Windows executable version. Use the specified WordPress
+   importer version and verify the exact bytes when it is carried forward.
    Use the build entry points in [README.md](README.md) and the
    [production importer instructions](wordpress/README.md). Test both native
    apps and the importer. Do not substitute a demo, QA build, source ZIP, or

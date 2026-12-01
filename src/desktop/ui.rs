@@ -290,7 +290,7 @@ pub(super) enum SettingsSection {
 }
 
 impl App {
-    fn webcam_enabled(&self) -> bool {
+    const fn webcam_enabled(&self) -> bool {
         cfg!(target_os = "windows") && self.book.settings.webcam_enabled
     }
 
@@ -1669,7 +1669,7 @@ impl<'a> PickerResults<'a> {
     }
 }
 
-fn scroll_to_picker_row(ui: &mut Ui, target: usize, first: usize, height: f32, stride: f32) {
+fn scroll_to_picker_row(ui: &Ui, target: usize, first: usize, height: f32, stride: f32) {
     // Keyboard navigation must reach rows not built this frame. The profile
     // limits the catalogue to 10,000 records, so the row numbers fit in u16.
     let target = f32::from(u16::try_from(target).unwrap_or_default());
@@ -3020,7 +3020,7 @@ fn selected_tabs(tabs: &[Tab], selected: &[bool]) -> Vec<u64> {
         .collect()
 }
 
-fn dialog_key(dialog: &Dialog) -> &'static str {
+const fn dialog_key(dialog: &Dialog) -> &'static str {
     match dialog {
         Dialog::ExportFolder => "missing export folder",
         Dialog::DiscardTab(_) => "discard sample warning",

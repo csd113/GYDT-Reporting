@@ -94,7 +94,7 @@ enum TabOrigin {
 }
 
 impl TabOrigin {
-    fn is_provisional(self) -> bool {
+    const fn is_provisional(self) -> bool {
         matches!(self, Self::Proposed | Self::SameVisit)
     }
 }
@@ -444,11 +444,17 @@ impl App {
         Ok(())
     }
 
-    fn suggest_title(&mut self, draft: &mut Draft) {
+    fn suggest_title(&self, draft: &mut Draft) {
         let title = valid_date(&draft.analysis_date)
             .and_then(|day| {
                 let prefix = self.book.settings.prefix(draft.site, day);
-                self.sequence.next(&prefix, &self.book, &self.records)
+                let open_titles = self
+                    .tabs
+                    .iter()
+                    .filter(|tab| tab.draft.id != draft.id)
+                    .map(|tab| tab.draft.title.as_str());
+                self.sequence
+                    .next(&prefix, &self.book, &self.records, open_titles)
             })
             .unwrap_or_default();
         draft.title.clone_from(&title);
@@ -518,7 +524,9 @@ impl App {
     }
 
     fn push_tab(&mut self, ctx: &Context, draft: Draft, origin: TabOrigin) {
-        self.sequence.reserve(&draft.title);
+        if origin == TabOrigin::Archive {
+            self.sequence.observe_published(&draft.title);
+        }
         self.tabs
             .push(Tab::new(ctx, self.next_tab_token, draft, origin));
         self.next_tab_token = self.next_tab_token.wrapping_add(1);
@@ -605,7 +613,7 @@ impl App {
     }
 
     fn persist(&mut self, draft: &Draft) -> Result<()> {
-        let updated = Record::from(draft);
+        let updated = Record::from_draft(draft, &self.book);
         self.store.save_record(&updated)?;
         if let Some(record) = self.records.iter_mut().find(|record| record.id == draft.id) {
             *record = updated;
@@ -1184,8 +1192,22 @@ impl App {
                 plan.approved = snapshot;
                 self.show_overwrite_or_write(ctx, job, plan);
             }
-            Event::Written(_, _, Err(error)) => {
-                self.notice("Export incomplete", export::write_error(&error));
+            Event::Written(_, plan, Err(error)) => {
+                let mut message = export::write_error(&error);
+                for draft in plan.published_drafts(export::written_before_error(&error)) {
+                    self.book.add_history(draft);
+                    self.history_pending = true;
+                }
+                if self.history_pending
+                    && let Err(error) = self.flush(true)
+                {
+                    use std::fmt::Write as _;
+                    let _ = write!(
+                        message,
+                        "\nLocal export history still needs to be saved. {error}"
+                    );
+                }
+                self.notice("Export incomplete", message);
             }
             Event::Written(job, plan, Ok(success)) => {
                 let warning = success.cleanup_warning.map(|warning| warning.to_string());

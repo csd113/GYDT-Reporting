@@ -10,7 +10,7 @@ use gamut_core::{Cmyk8, DecodeImage, Gray8, Rgb8};
 
 use crate::{ExportError, invalid};
 
-pub(crate) const MAX_PHOTO: usize = 4 * 1024 * 1024;
+const MAX_PHOTO: usize = 4 * 1024 * 1024;
 const MAX_SIDE: u32 = 4096;
 const MAX_PIXELS: u32 = 8_388_608;
 

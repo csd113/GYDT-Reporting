@@ -224,7 +224,7 @@ pub fn prepare_profile_export_with_opus(
     )
 }
 
-fn fixture_site(site: CollectionSite) -> &'static str {
+const fn fixture_site(site: CollectionSite) -> &'static str {
     match site {
         CollectionSite::ExampleEast => "fixture-east",
         CollectionSite::ExampleWest => "fixture-west",

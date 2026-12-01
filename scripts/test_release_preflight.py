@@ -119,6 +119,20 @@ class ReleaseTest(unittest.TestCase):
                 self.sums()
                 gate.check(self.home, self.TAG)
 
+    def test_1_0_8_requires_the_exact_carried_1_0_7_importer(self):
+        tag = "v1.0.8"
+        self.mac, self.win, self.wp = gate.names(tag)
+        self.assertEqual(self.wp, "GYDT-Sample-Results-Importer-v1.0.7.zip")
+        for path in self.home.iterdir():
+            path.unlink()
+        self.package(mac="1.0.8", win="1.0.8", wp="1.0.7")
+        self.sums()
+        with self.assertRaisesRegex(gate.Hold, "differs from the original release"):
+            gate.check(self.home, tag)
+        with patch.dict(gate.CARRIED_IMPORTER, {tag: ("1.0.7", gate.sha(self.home / self.wp))}):
+            gate.check(self.home, tag)
+        self.assertEqual(gate.names("v1.0.9")[2], "GYDT-Sample-Results-Importer-v1.0.9.zip")
+
     def test_duplicate_manifest_row(self):
         manifest = self.sums()
         original = manifest.read_text()

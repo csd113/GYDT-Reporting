@@ -393,18 +393,24 @@ fn shared_prefix_scans_only_primary_sample_filenames_and_survives_a_missing_fold
         fs::write(folder.path().join(file), "synthetic filename only")?;
     }
     let mut sequence = Sequence::default();
-    assert!(sequence.next(&east, &book, &[]).is_none());
+    assert!(sequence.next(&east, &book, &[], []).is_none());
     sequence.scan(Some(folder.path()));
     assert_eq!(
-        sequence.next(&east, &book, &[]).as_deref(),
+        sequence.next(&east, &book, &[], []).as_deref(),
         Some("3-901-2026-11-22-008")
+    );
+    assert_eq!(
+        sequence
+            .next("3-901-2026-11-23-", &book, &[], ["3-901-2026-11-22-001"])
+            .as_deref(),
+        Some("3-901-2026-11-23-001")
     );
     sequence.scan(Some(&folder.path().join("gone")));
     assert_eq!(
-        sequence.next(&west, &book, &[]).as_deref(),
-        Some("3-901-2026-11-22-009")
+        sequence.next(&west, &book, &[], []).as_deref(),
+        Some("3-901-2026-11-22-008")
     );
-    assert!(sequence.next("3-901-2026-11-23-", &book, &[]).is_none());
+    assert!(sequence.next("3-901-2026-11-23-", &book, &[], []).is_none());
     Ok(())
 }
 
@@ -487,7 +493,14 @@ fn entered_samples_keep_visit_claims_and_deliberate_repeats_across_restart() -> 
     let keys = stored.as_object().ok_or("Invalid numbering record")?;
     assert_eq!(
         keys.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["analysis_date", "id", "site", "title", "visit_claims"],
+        [
+            "analysis_date",
+            "id",
+            "provisional_title",
+            "site",
+            "title",
+            "visit_claims"
+        ],
     );
     drop(app);
 
@@ -1679,5 +1692,306 @@ fn worker_success_marks_only_the_captured_revision_of_the_stable_tab() -> Result
     let archived = reopen(&output.path().join("Synthetic-Captured.zip"), &app.profile)?;
     assert_eq!(archived.notes, notes_at_export);
     assert_ne!(archived.code_word, "UPDATED01");
+    Ok(())
+}
+
+fn open_numbered_app(root: &Path, output: &Path) -> Result<(eframe::egui::Context, super::App)> {
+    let (ctx, mut app) = open_app(root)?;
+    set_qa_destination(&mut app, output)?;
+    app.apply_settings(app.book.settings.clone())?;
+    Ok((ctx, app))
+}
+
+fn number_at(app: &super::App, index: usize) -> Result<&str> {
+    Ok(&app.tabs.get(index).ok_or("Missing sample tab")?.draft.title)
+}
+
+#[test]
+fn blank_close_reuses_a_lower_number_without_renumbering_siblings() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let output = tempfile::tempdir()?;
+    let (ctx, mut app) = open_numbered_app(root.path(), output.path())?;
+    let prefix = app
+        .book
+        .settings
+        .prefix(Site::ExampleEast, super::analysis_day()?);
+    let first = format!("{prefix}001");
+    let second = format!("{prefix}002");
+    assert_eq!(number_at(&app, 0)?, first);
+    app.close_tab(&ctx, 0);
+    assert!(app.tabs.is_empty());
+    app.create_tab(&ctx, false)?;
+    assert_eq!(number_at(&app, 0)?, first);
+    app.create_tab(&ctx, false)?;
+    assert_eq!(number_at(&app, 1)?, second);
+
+    app.dialog = None;
+    app.close_tab(&ctx, 0);
+    assert_eq!(number_at(&app, 0)?, second);
+    app.create_tab(&ctx, false)?;
+    assert_eq!(number_at(&app, 0)?, second);
+    assert_eq!(number_at(&app, 1)?, first);
+    assert!(app.store.records()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn autosaved_and_discarded_draft_releases_its_sample_number_but_keeps_the_visit() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let output = tempfile::tempdir()?;
+    let (ctx, mut app) = open_numbered_app(root.path(), output.path())?;
+    let first = number_at(&app, 0)?.to_owned();
+    let tab = app.tabs.first_mut().ok_or("Missing startup tab")?;
+    "Synthetic autosaved notes".clone_into(&mut tab.draft.notes);
+    tab.edit();
+    tab.changed = Some(
+        std::time::Instant::now()
+            .checked_sub(super::SAVE_DELAY)
+            .ok_or("Could not simulate the autosave delay")?,
+    );
+    app.flush(false)?;
+    let tab = app.tabs.first_mut().ok_or("Missing autosaved tab")?;
+    assert!(tab.changed.is_none());
+    "Synthetic changed notes".clone_into(&mut tab.draft.notes);
+    tab.edit();
+    app.close_tab(&ctx, 0);
+    assert!(matches!(
+        app.dialog.take(),
+        Some(super::Dialog::DiscardTab(_))
+    ));
+    app.discard_tab(&ctx, app.active_token().ok_or("Missing edited tab")?);
+    assert!(app.tabs.is_empty());
+    assert_eq!(app.store.records()?.len(), 1);
+
+    app.create_tab(&ctx, false)?;
+    assert_eq!(number_at(&app, 0)?, first);
+    drop(app);
+    let (_, app) = open_app(root.path())?;
+    assert_eq!(number_at(&app, 0)?, first);
+    assert_eq!(
+        app.tabs
+            .first()
+            .ok_or("Missing restarted sample")?
+            .draft
+            .visit,
+        "2"
+    );
+    Ok(())
+}
+
+#[test]
+fn manual_and_site_title_changes_keep_other_live_numbers_distinct() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let output = tempfile::tempdir()?;
+    let (ctx, mut app) = open_numbered_app(root.path(), output.path())?;
+    let today = super::analysis_day()?;
+    let mut settings = app.book.settings.clone();
+    settings.codes = ["901".into(), "902".into()];
+    app.apply_settings(settings)?;
+    let east = app.book.settings.prefix(Site::ExampleEast, today);
+    let west = app.book.settings.prefix(Site::ExampleWest, today);
+    app.create_tab(&ctx, false)?;
+    let first = app.tabs.first_mut().ok_or("Missing first tab")?;
+    first.draft.site = Site::ExampleWest;
+    app.switch_site(0, Site::ExampleEast)?;
+    assert_eq!(number_at(&app, 0)?, format!("{west}001"));
+    assert_eq!(number_at(&app, 1)?, format!("{east}002"));
+    app.create_tab(&ctx, false)?;
+    assert_eq!(number_at(&app, 2)?, format!("{east}001"));
+
+    let first = app.tabs.first_mut().ok_or("Missing corrected tab")?;
+    first.draft.title = format!(" {east}003 ");
+    first.draft.suggested_title = None;
+    first.draft.site = Site::ExampleEast;
+    app.switch_site(0, Site::ExampleWest)?;
+    assert_eq!(number_at(&app, 0)?, format!(" {east}003 "));
+    app.create_tab(&ctx, false)?;
+    assert_eq!(number_at(&app, 3)?, format!("{east}004"));
+    Ok(())
+}
+
+#[test]
+fn legacy_title_and_visit_without_provenance_still_count() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let output = tempfile::tempdir()?;
+    let (_, app) = open_numbered_app(root.path(), output.path())?;
+    let today = super::analysis_day()?;
+    let mut legacy = Draft::fresh(Site::ExampleEast, today)?;
+    let prefix = app.book.settings.prefix(legacy.site, today);
+    legacy.title = format!("{prefix}007");
+    fs::write(
+        root.path()
+            .join("samples")
+            .join(format!("{}.json", legacy.id)),
+        serde_json::to_vec(&json!({
+            "id": legacy.id,
+            "title": legacy.title,
+            "site": legacy.site,
+            "analysis_date": legacy.analysis_date,
+            "visit": "42"
+        }))?,
+    )?;
+    drop(app);
+
+    let (_, app) = open_app(root.path())?;
+    assert_eq!(number_at(&app, 0)?, format!("{prefix}008"));
+    assert_eq!(
+        app.tabs
+            .first()
+            .ok_or("Missing restarted sample")?
+            .draft
+            .visit,
+        "43"
+    );
+    Ok(())
+}
+
+fn fill_numbered_sample(app: &mut super::App, index: usize) -> Result<()> {
+    let tab = app.tabs.get_mut(index).ok_or("Missing tab to fill")?;
+    let mut sample = make_sample()?;
+    sample.id = tab.draft.id;
+    sample.site = tab.draft.site;
+    sample.analysis_date.clone_from(&tab.draft.analysis_date);
+    sample
+        .collection_date
+        .clone_from(&tab.draft.collection_date);
+    sample.title.clone_from(&tab.draft.title);
+    sample
+        .suggested_title
+        .clone_from(&tab.draft.suggested_title);
+    sample.code_word.clear();
+    tab.draft = sample;
+    tab.edit();
+    Ok(())
+}
+
+#[test]
+fn canceled_and_failed_exports_release_the_number_but_a_commit_keeps_it() -> Result<()> {
+    use super::Dialog;
+
+    let root = tempfile::tempdir()?;
+    let output = tempfile::tempdir()?;
+    let (ctx, mut app) = open_numbered_app(root.path(), output.path())?;
+    let first = number_at(&app, 0)?.to_owned();
+    super::ui::configure(&ctx);
+    ctx.enable_accesskit();
+
+    fill_numbered_sample(&mut app, 0)?;
+    app.book.settings.attach_opus = true;
+    app.book.settings.opus_folder = Some(root.path().join("unavailable"));
+    app.export_active(&ctx);
+    let event = worker_event(&mut app)?;
+    app.handle_export(&ctx, event);
+    assert!(matches!(app.dialog.take(), Some(Dialog::Notice(..))));
+    assert!(app.book.history.is_empty());
+    assert!(fs::read_dir(output.path())?.next().is_none());
+    app.discard_tab(&ctx, app.active_token().ok_or("Missing failed tab")?);
+
+    app.create_tab(&ctx, false)?;
+    assert_eq!(number_at(&app, 0)?, first);
+    fill_numbered_sample(&mut app, 0)?;
+    app.dialog = None;
+    app.book.settings.attach_opus = false;
+    let client_draft = output.path().join(format!("{first}.eml"));
+    fs::write(&client_draft, b"synthetic conflict")?;
+    app.export_active(&ctx);
+    let event = worker_event(&mut app)?;
+    app.handle_export(&ctx, event);
+    assert!(matches!(app.dialog, Some(Dialog::Overwrite(..))));
+    let _ = app_frame(&ctx, &mut app, Vec::new())?;
+    let _ = app_frame(&ctx, &mut app, press(eframe::egui::Key::Escape))?;
+    assert!(app.dialog.is_none());
+    assert_eq!(fs::read(&client_draft)?, b"synthetic conflict");
+    assert!(app.book.history.is_empty());
+    app.discard_tab(&ctx, app.active_token().ok_or("Missing canceled tab")?);
+
+    app.create_tab(&ctx, false)?;
+    assert_eq!(number_at(&app, 0)?, first);
+    fill_numbered_sample(&mut app, 0)?;
+    app.dialog = None;
+    fs::remove_file(&client_draft)?;
+    app.export_active(&ctx);
+    for _ in 0..2 {
+        let event = worker_event(&mut app)?;
+        app.handle_export(&ctx, event);
+    }
+    assert!(app.completion.is_some());
+    let zip = output.path().join(format!("{first}.zip"));
+    assert!(zip.is_file());
+    fs::remove_file(zip)?;
+    let prefix = app
+        .book
+        .settings
+        .prefix(Site::ExampleEast, super::analysis_day()?);
+    let tab = app.tabs.first_mut().ok_or("Missing exported tab")?;
+    tab.draft.title = format!("{prefix}099");
+    tab.edit();
+    app.discard_tab(&ctx, app.active_token().ok_or("Missing renamed tab")?);
+    drop(app);
+
+    let (_, app) = open_app(root.path())?;
+    assert_eq!(number_at(&app, 0)?, format!("{prefix}002"));
+    Ok(())
+}
+
+#[test]
+fn interrupted_batch_reserves_only_numbers_whose_zips_were_published() -> Result<()> {
+    use super::{
+        Dialog,
+        export::{Event, Selection, written_before_error},
+    };
+
+    let root = tempfile::tempdir()?;
+    let output = tempfile::tempdir()?;
+    let (ctx, mut app) = open_numbered_app(root.path(), output.path())?;
+    fill_numbered_sample(&mut app, 0)?;
+    app.create_tab(&ctx, false)?;
+    fill_numbered_sample(&mut app, 1)?;
+    let first_zip = output.path().join(format!("{}.zip", number_at(&app, 0)?));
+    let second_number = number_at(&app, 1)?.to_owned();
+    let second_zip = output.path().join(format!("{second_number}.zip"));
+    let first_id = app.tabs.first().ok_or("Missing first sample")?.draft.id;
+    app.dialog = None;
+    app.begin_export(
+        &ctx,
+        Selection {
+            tabs: app.tabs.iter().map(|tab| tab.token).collect(),
+            wordpress_only: true,
+            confirmed: false,
+        },
+    );
+    let Event::Prepared(job, _, prepared) = worker_event(&mut app)? else {
+        return Err("Expected a prepared batch".into());
+    };
+    let plan = Box::new(prepared?.plan);
+    // Introduce a destination conflict after the last pre-publish check, so the
+    // real writer installs the first ZIP but cannot install the second one.
+    let Err(error) = plan.write_checked(|| fs::create_dir(&second_zip)) else {
+        return Err("The synthetic interruption did not stop the batch".into());
+    };
+    assert_eq!(
+        written_before_error(&error),
+        std::slice::from_ref(&first_zip)
+    );
+    app.handle_export(&ctx, Event::Written(job, plan, Err(error)));
+    assert!(matches!(
+        app.dialog,
+        Some(Dialog::Notice("Export incomplete", _))
+    ));
+    assert!(app.completion.is_none());
+    let saved = app.store.book(&app.profile)?;
+    assert_eq!(saved.history.len(), 1);
+    assert_eq!(
+        saved.history.first().ok_or("Missing partial export")?.id,
+        first_id
+    );
+    // Prove that the number remains reserved if the published output moves.
+    assert!(first_zip.is_file());
+    fs::remove_file(first_zip)?;
+    fs::remove_dir(second_zip)?;
+    drop(app);
+
+    let (_, app) = open_app(root.path())?;
+    assert_eq!(number_at(&app, 0)?, second_number);
     Ok(())
 }
