@@ -623,6 +623,54 @@ fn plain_email(draft: &str) -> Result<String> {
     Ok(String::from_utf8(STANDARD.decode(encoded)?)?)
 }
 
+const SMS_LIMITATIONS_LINE: &str = "Please read about tests’ limitations and the disclaimers on our website: https://getyourdrugstested.com/drug-checking-limitations";
+
+#[test]
+fn desktop_exports_exact_sms_with_embedded_and_legacy_profiles() -> Result<()> {
+    use super::export::{self, Selection as Batch};
+
+    let sidecar = tempfile::tempdir()?;
+    write_fixture_profile(sidecar.path(), ["legacy-east", "legacy-west"])?;
+    fs::write(
+        sidecar.path().join("results-sms.txt"),
+        "Hello. Thank you for using Get Your Drugs Tested. We have analyzed your sample under the code word {{code_word}}.\r\n\r\nLegacy example to ignore.\r\n",
+    )?;
+    let batch = Batch {
+        tabs: vec![0],
+        wordpress_only: false,
+        confirmed: false,
+    };
+    for profile in [Profile::embedded()?, Profile::load(sidecar.path())?] {
+        let folder = tempfile::tempdir()?;
+        let mut draft = make_sample()?;
+        draft.title = "Synthetic-SMS".into();
+        draft.channel = Channel::Text;
+        draft.address = "+1 604 555 0100".into();
+        draft.notes.clear();
+        draft.strips = [
+            Strip::Negative,
+            Strip::Blank,
+            Strip::Invalid,
+            Strip::Positive,
+        ];
+        let prepared = export::prepare(&batch, &mut [draft], folder.path(), &[], &profile, None)?;
+        assert_eq!(prepared.plan.write()?.written.len(), 2);
+        let sms = fs::read_to_string(folder.path().join("Synthetic-SMS.txt"))?;
+        assert_eq!(
+            sms,
+            format!(
+                "To: +1 604 555 0100\n\n\
+                 Hello. Thank you for using Get Your Drugs Tested. We have analyzed your sample:\n\
+                 Code word: SYNTH0001\n\
+                 Detected substances: Other (Synthetic marker), Unknown (6–12%)\n\
+                 Test strips: Fentanyl: Negative, Medetomidine: Invalid, Lysergamide (LSD): Positive\n\
+                 {SMS_LIMITATIONS_LINE}\n"
+            )
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn combined_contact_resolves_across_tab_orders_and_uses_the_first_title() -> Result<()> {
     use super::export::{self, Selection as Batch};
@@ -659,8 +707,18 @@ fn combined_contact_resolves_across_tab_orders_and_uses_the_first_title() -> Res
                 fs::read_to_string(folder.path().join(format!("{}.{extension}", first.title)))?;
             let text = if channel == Channel::Email {
                 assert!(draft.contains("To: case@example.invalid"));
-                plain_email(&draft)?
+                let plain = plain_email(&draft)?;
+                assert!(!plain.contains(SMS_LIMITATIONS_LINE));
+                plain
             } else {
+                assert!(draft.starts_with(
+                    "To: +1 604 555 0100\n\nHello. This is a synthetic example. We have analyzed your samples:\nSample 1\n"
+                ));
+                assert!(draft.ends_with(&format!(
+                    "Notes: {}\n{SMS_LIMITATIONS_LINE}\n",
+                    second.notes
+                )));
+                assert_eq!(draft.matches(SMS_LIMITATIONS_LINE).count(), 1);
                 draft
             };
             assert!(

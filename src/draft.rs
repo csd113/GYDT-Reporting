@@ -9,6 +9,10 @@ use crate::{
 
 const EMAIL: &str = include_str!("../templates/results-email.eml");
 const SMS: &str = include_str!("../templates/results-sms.txt");
+const SMS_LIMITATIONS: &str = concat!(
+    "Please read about tests’ limitations and the disclaimers on our website: ",
+    "https://getyourdrugstested.com/drug-checking-limitations"
+);
 const FOOTER_START: &str = "You also can find the test results on the webpage:";
 const HTML_PART: &str =
     "Content-Type: text/html; charset=\"UTF-8\"\nContent-Transfer-Encoding: quoted-printable\n\n";
@@ -114,7 +118,7 @@ pub(crate) fn make(
     let (extension, bytes) = match contact {
         Contact::WordPressOnly => return Ok(None),
         Contact::Text(number) => {
-            let body = sample_body(introduction(&templates.sms)?, &summarize()?);
+            let body = sms_body(introduction(&templates.sms)?, &summarize()?);
             ("txt", format!("To: {number}\n\n{body}").into_bytes())
         }
         Contact::Email(address) => {
@@ -162,6 +166,18 @@ fn introduction(template: &str) -> Result<&str, ExportError> {
 
 fn sample_body(intro: &str, summaries: &[String]) -> String {
     format!("Hello. {intro}\n\n{}", summaries.join("\n"))
+}
+
+fn sms_body(intro: &str, summaries: &[String]) -> String {
+    let noun = if summaries.len() == 1 {
+        "sample"
+    } else {
+        "samples"
+    };
+    format!(
+        "Hello. {intro} We have analyzed your {noun}:\n{}{SMS_LIMITATIONS}\n",
+        summaries.join("\n")
+    )
 }
 
 fn sample_summary(
