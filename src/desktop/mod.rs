@@ -1069,7 +1069,13 @@ impl App {
             self.dialog = Some(Dialog::Repeat(selection, repeats));
             return;
         }
-        let opus_folder = if self.book.settings.attach_opus {
+        let needs_source = drafts.iter().any(|draft| {
+            draft
+                .spectrum
+                .as_ref()
+                .is_none_or(|s| s.choice == model::SpectrumChoice::Replace)
+        });
+        let opus_folder = if self.book.settings.attach_opus && needs_source {
             let Some(source) = self.book.settings.opus_folder.clone() else {
                 self.notice(
                     "Choose an OPUS folder",
@@ -1125,7 +1131,7 @@ impl App {
     }
 
     fn show_overwrite_or_write(&mut self, ctx: &Context, job: Job, plan: Box<Plan>) {
-        if plan.approved.filenames().len() > 0 {
+        if plan.review_spectra || plan.approved.filenames().len() > 0 {
             self.dialog = Some(Dialog::Overwrite(job, plan));
         } else {
             self.write_plan(ctx, job, plan);
@@ -1230,7 +1236,7 @@ impl App {
                 tab.draft.exported = true;
                 tab.draft.suggested_title = None;
                 tab.draft.suggested_visit = None;
-                if !already_saved {
+                if !already_saved && tab.origin != TabOrigin::Archive {
                     tab.origin = TabOrigin::Recorded;
                 }
                 tab.schedule_save();

@@ -1164,6 +1164,94 @@ fn opus_batch_preflight_and_immutable_zip_and_sibling() -> Result<()> {
 }
 
 #[test]
+fn partial_rows_cannot_disappear_from_export() -> Result<()> {
+    let mut draft = make_sample()?;
+    draft.rows.push(ResultRow::default());
+    assert_eq!(draft.to_sample()?.results.len(), 2);
+    for (range, custom, other) in [("5-10%", false, ""), ("", true, ""), ("", false, "detail")] {
+        let last = draft.rows.last_mut().ok_or("Missing third row")?;
+        last.range = range.into();
+        last.custom = custom;
+        last.other = other.into();
+        assert!(
+            draft
+                .to_sample()
+                .is_err_and(|error| error.to_string().contains("row 3"))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn reopened_zip_keeps_exact_spectrum_until_explicit_review() -> Result<()> {
+    use super::model::SpectrumChoice;
+    let profile = fixture_profile()?;
+    let source = tempfile::tempdir()?;
+    let destination = tempfile::tempdir()?;
+    let mut draft = make_sample()?;
+    draft.title = "Synthetic-A".into();
+    let file = source.path().join("Synthetic-A.0");
+    let zip = destination.path().join("Synthetic-A.zip");
+    let batch = super::export::Selection {
+        tabs: vec![1],
+        wordpress_only: true,
+        confirmed: true,
+    };
+    let prepare = |draft: &mut Draft, folder| {
+        super::export::prepare(
+            &batch,
+            std::slice::from_mut(draft),
+            destination.path(),
+            &[],
+            &profile,
+            folder,
+        )
+    };
+    fs::write(&file, b"original")?;
+    prepare(&mut draft, Some(source.path()))?.plan.write()?;
+    let mut reopened = reopen(&zip, &profile)?;
+    fs::remove_file(&file)?;
+    let kept = prepare(&mut reopened, None)?;
+    assert!(!kept.plan.review_spectra);
+    kept.plan.write()?;
+    assert_eq!(
+        reopen(&zip, &profile)?
+            .spectrum
+            .as_ref()
+            .map(|s| s.bytes.as_ref()),
+        Some(b"original".as_slice())
+    );
+    reopened.title = "Synthetic-B".into();
+    assert!(prepare(&mut reopened, None).is_err());
+    reopened.title = draft.title;
+    reopened.spectrum.as_mut().ok_or("Missing original")?.choice = SpectrumChoice::Replace;
+    assert!(prepare(&mut reopened, None).is_err());
+    assert!(prepare(&mut reopened, Some(source.path())).is_err());
+    fs::write(&file, b"replacement")?;
+    let replaced = prepare(&mut reopened, Some(source.path()))?;
+    assert!(replaced.plan.review_spectra);
+    fs::write(&file, b"changed after review")?;
+    replaced.plan.write()?;
+    assert_eq!(
+        reopen(&zip, &profile)?
+            .spectrum
+            .as_ref()
+            .map(|s| s.bytes.as_ref()),
+        Some(b"replacement".as_slice())
+    );
+    reopened.spectrum.as_mut().ok_or("Missing original")?.choice = SpectrumChoice::Remove;
+    let removed = prepare(&mut reopened, Some(source.path()))?;
+    assert!(removed.plan.review_spectra);
+    removed.plan.write()?;
+    assert!(reopen(&zip, &profile)?.spectrum.is_none());
+    assert_eq!(
+        fs::read(destination.path().join("Synthetic-A.0"))?,
+        b"replacement"
+    );
+    Ok(())
+}
+
+#[test]
 fn opus_setting_defaults_off_and_keeps_chosen_folder() -> Result<()> {
     let original: super::store::Settings =
         serde_json::from_str(r#"{"site":"fixture-east","codes":["990","991"],"folder":null}"#)?;

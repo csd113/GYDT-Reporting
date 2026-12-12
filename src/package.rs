@@ -114,6 +114,16 @@ impl PreparedExport {
         self.outputs.iter().map(|output| output.name.as_str())
     }
 
+    /// SHA-256 of the exact staged spectrum, including for archive re-exports.
+    #[must_use]
+    pub fn spectrum_digest(&self, title: &str) -> Option<String> {
+        let name = crate::opus::member_name(title)?;
+        self.outputs
+            .iter()
+            .find(|output| output.name == name)
+            .map(|output| sha256(&output.bytes))
+    }
+
     /// Entries to persist after all outputs have been saved successfully.
     #[must_use]
     pub fn history(&self) -> &[ExportHistoryEntry] {
@@ -190,7 +200,15 @@ pub fn prepare_export(
     request: ExportRequest<'_>,
 ) -> Result<PreparedExport, ExportError> {
     let templates = draft::Templates::fixture();
-    prepare(samples, catalogue, &templates, fixture_site, request, None)
+    prepare(
+        samples,
+        catalogue,
+        &templates,
+        fixture_site,
+        request,
+        None,
+        &[],
+    )
 }
 
 /// Prepares the same format-1 export with the selected private profile.
@@ -214,6 +232,32 @@ pub fn prepare_profile_export_with_opus(
     request: ExportRequest<'_>,
     opus: Option<&OpusSource>,
 ) -> Result<PreparedExport, ExportError> {
+    prepare_profile_export_with_spectra(samples, profile, request, opus, &[])
+}
+
+/// Per-sample instruction for re-exporting an archive with a verified spectrum.
+#[derive(Clone, Copy)]
+pub enum Spectrum<'a> {
+    Settings,
+    Original { name: &'a str, bytes: &'a [u8] },
+    Omit,
+}
+
+/// Use the same validated package and publication path for mixed archive/intake batches.
+/// # Errors
+/// Returns an error if a snapshot does not belong to the current submission or cannot be packaged.
+pub fn prepare_profile_export_with_spectra(
+    samples: &mut [Sample],
+    profile: &Profile,
+    request: ExportRequest<'_>,
+    opus: Option<&OpusSource>,
+    spectra: &[Spectrum<'_>],
+) -> Result<PreparedExport, ExportError> {
+    if !spectra.is_empty() && spectra.len() != samples.len() {
+        return Err(ExportError::Opus(
+            "The spectrum selection changed. Review the batch.".into(),
+        ));
+    }
     prepare(
         samples,
         profile.catalogue(),
@@ -221,6 +265,7 @@ pub fn prepare_profile_export_with_opus(
         |site| profile.site(site).token(),
         request,
         opus,
+        spectra,
     )
 }
 
@@ -231,6 +276,26 @@ const fn fixture_site(site: CollectionSite) -> &'static str {
     }
 }
 
+fn snapshot(
+    choice: Spectrum<'_>,
+    title: &str,
+    opus: Option<&OpusSource>,
+) -> Result<Option<(String, Vec<u8>)>, ExportError> {
+    Ok(match choice {
+        Spectrum::Settings => opus.map(|src| src.snapshot(title)).transpose()?,
+        Spectrum::Omit => None,
+        Spectrum::Original { name, bytes } => {
+            if crate::opus::member_name(title).as_deref() != Some(name)
+                || bytes.is_empty()
+                || bytes.len() as u64 > crate::MAX_OPUS_BYTES
+            {
+                return Err(ExportError::Opus("The original spectrum no longer matches the submission number. Restore the number or explicitly replace or remove the spectrum.".into()));
+            }
+            Some((name.to_owned(), bytes.to_vec()))
+        }
+    })
+}
+
 fn prepare<'a>(
     samples: &mut [Sample],
     catalogue: &Catalogue,
@@ -238,6 +303,7 @@ fn prepare<'a>(
     site_token: impl Fn(CollectionSite) -> &'a str,
     request: ExportRequest<'_>,
     opus: Option<&OpusSource>,
+    spectra: &[Spectrum<'_>],
 ) -> Result<PreparedExport, ExportError> {
     let contact = draft::validate_contact(request.contact)?;
     if !matches!(contact, Contact::WordPressOnly)
@@ -289,7 +355,7 @@ fn prepare<'a>(
                 .insert(payload.client.to_ascii_uppercase());
         }
     }
-    for (sample, payload) in samples.iter().zip(&mut payloads) {
+    for (index, (sample, payload)) in samples.iter().zip(&mut payloads).enumerate() {
         let stem = filename_stem(&payload.submission_number);
         let name = format!("{stem}.zip");
         if !names.insert(name.to_ascii_lowercase()) {
@@ -299,9 +365,11 @@ fn prepare<'a>(
             let reserved = visit_codes.entry(visit_key(sample)).or_default();
             payload.client = reserve_code(reserved, random_code_start()?)?;
         }
-        let spectrum = opus
-            .map(|src| src.snapshot(&payload.submission_number))
-            .transpose()?;
+        let spectrum = snapshot(
+            spectra.get(index).copied().unwrap_or(Spectrum::Settings),
+            &payload.submission_number,
+            opus,
+        )?;
         if let Some((_, bytes)) = &spectrum {
             opus_size += bytes.len();
             if opus_size > MAX_BATCH_OPUS_BYTES {

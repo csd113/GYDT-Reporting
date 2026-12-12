@@ -12,8 +12,8 @@ use super::{
     APP_NAME, App, CloseWarning, Completion, Dialog, DiscardTab, SettingsPane, Tab, TabOrigin,
     export::{self, Selection as ExportSelection},
     model::{
-        COLOURS, Channel, Draft, PhotoCopy, Result, ResultRow, SHAPES, Selection, Site, Strip,
-        parse_visit, pill_texture, valid_date,
+        COLOURS, Channel, Draft, PhotoCopy, Result, ResultRow, SHAPES, Selection, Site,
+        SpectrumChoice, Strip, parse_visit, pill_texture, valid_date,
     },
     store::Settings,
 };
@@ -964,6 +964,7 @@ fn sample_form(
             } else {
                 contact(ui, &mut tab.draft);
             }
+            spectrum_options(ui, &mut tab.draft);
             ui.add_space(16.0);
             let columns = ui.available_width() - GUTTER;
             let draw = |ui: &mut Ui, first| {
@@ -1068,6 +1069,60 @@ fn contact(ui: &mut Ui, draft: &mut Draft) {
                 .labelled_by(address.id);
             });
         });
+}
+
+fn spectrum_options(ui: &mut Ui, draft: &mut Draft) {
+    if let Some(original) = &mut draft.spectrum {
+        ui.add_space(8.0);
+        ui.label(format!("Spectrum from reopened ZIP · {}", original.name));
+        ui.horizontal_wrapped(|ui| {
+            ui.radio_value(&mut original.choice, SpectrumChoice::Keep, "Keep original");
+            ui.radio_value(
+                &mut original.choice,
+                SpectrumChoice::Replace,
+                "Use OPUS folder",
+            );
+            ui.radio_value(
+                &mut original.choice,
+                SpectrumChoice::Remove,
+                "Remove from ZIP",
+            );
+        });
+    }
+}
+
+fn review_export(ui: &mut Ui, plan: &export::Plan) -> ModalAction {
+    let overwrite = plan.approved.filenames().len() > 0;
+    modal_title(
+        ui,
+        if overwrite {
+            "Review before overwriting files"
+        } else {
+            "Review spectrum changes"
+        },
+    );
+    path_label(ui, plan.folder());
+    ScrollArea::vertical().max_height(230.0).show(ui, |ui| {
+        for outcome in &plan.attachments {
+            ui.label(outcome);
+        }
+        if overwrite {
+            ui.strong("Files to overwrite");
+        }
+        for filename in plan.approved.filenames() {
+            ui.label(filename);
+        }
+    });
+    dialog_buttons(
+        ui,
+        "Cancel",
+        if overwrite {
+            "Overwrite"
+        } else {
+            "Confirm changes"
+        },
+        ModalAction::Overwrite,
+    )
 }
 
 fn left_column(
@@ -2881,16 +2936,7 @@ impl App {
                 });
                 dialog_buttons(ui, "Cancel", "Re-export", ModalAction::Repeat)
             }
-            Dialog::Overwrite(_, plan) => {
-                modal_title(ui, "Export files already exist");
-                path_label(ui, plan.folder());
-                ScrollArea::vertical().max_height(230.0).show(ui, |ui| {
-                    for filename in plan.approved.filenames() {
-                        ui.label(filename);
-                    }
-                });
-                dialog_buttons(ui, "Cancel", "Overwrite", ModalAction::Overwrite)
-            }
+            Dialog::Overwrite(_, plan) => review_export(ui, plan),
             Dialog::Notice(title, error) => {
                 modal_title(ui, title);
                 ScrollArea::vertical().max_height(340.0).show(ui, |ui| {

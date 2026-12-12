@@ -8,14 +8,14 @@ use std::{
 
 use eframe::egui;
 use gydt_results_compiler::{
-    ConflictSnapshot, Contact, ExportRequest, OpusSource, PreparedExport, Profile, WriteError,
-    WriteSuccess, prepare_profile_export_with_opus,
+    ConflictSnapshot, Contact, ExportRequest, OpusSource, PreparedExport, Profile, Spectrum,
+    WriteError, WriteSuccess, prepare_profile_export_with_spectra,
 };
 use jiff::{Timestamp, civil::Date};
 
 use super::{
     archive,
-    model::{Channel, Draft, Result, filename_stem},
+    model::{Channel, Draft, Result, SpectrumChoice, digest, filename_stem},
     store::History,
 };
 
@@ -53,6 +53,8 @@ pub(super) struct Plan {
     output: PreparedExport,
     app_data: Option<PathBuf>,
     drafts: Vec<Draft>,
+    pub(super) attachments: Vec<String>,
+    pub(super) review_spectra: bool,
 }
 
 pub(super) struct Prepared {
@@ -287,10 +289,35 @@ fn prepare_at(
     let contact = recipient.map_or(Contact::WordPressOnly, |(channel, address)| {
         channel.contact(address)
     });
+    let spectra = drafts
+        .iter()
+        .map(|draft| match &draft.spectrum {
+            Some(original) => match original.choice {
+                SpectrumChoice::Keep => Spectrum::Original {
+                    name: &original.name,
+                    bytes: &original.bytes,
+                },
+                SpectrumChoice::Remove => Spectrum::Omit,
+                SpectrumChoice::Replace => Spectrum::Settings,
+            },
+            None => Spectrum::Settings,
+        })
+        .collect::<Vec<_>>();
+    if opus_folder.is_none()
+        && drafts.iter().any(|draft| {
+            draft
+                .spectrum
+                .as_ref()
+                .is_some_and(|s| s.choice == SpectrumChoice::Replace)
+        })
+    {
+        return Err("Enable OPUS attachment and choose its source folder to replace a spectrum, or keep the original.".into());
+    }
     let opus = opus_folder
+        .filter(|_| spectra.iter().any(|s| matches!(s, Spectrum::Settings)))
         .map(|source| OpusSource::new(source, folder))
         .transpose()?;
-    let output = prepare_profile_export_with_opus(
+    let output = prepare_profile_export_with_spectra(
         &mut samples,
         profile,
         ExportRequest {
@@ -300,6 +327,7 @@ fn prepare_at(
             confirmed_reexports: &confirmed_reexports,
         },
         opus.as_ref(),
+        &spectra,
     )?;
     for (draft, sample) in drafts.iter_mut().zip(samples) {
         draft.code_word = sample.code_word;
@@ -309,7 +337,10 @@ fn prepare_at(
     } else {
         output.inspect_folder(folder)?
     };
+    let (attachments, review_spectra) = attachment_summary(drafts, &output);
     let plan = Plan {
+        attachments,
+        review_spectra,
         approved,
         output,
         app_data: app_data.map(Path::to_owned),
@@ -320,6 +351,36 @@ fn prepare_at(
         plan,
         needs_confirmation,
     })
+}
+
+fn attachment_summary(drafts: &[Draft], output: &PreparedExport) -> (Vec<String>, bool) {
+    let mut review_spectra = false;
+    let attachments = drafts
+        .iter()
+        .map(|draft| {
+            let photo = if draft.photo.is_some() {
+                "photo included"
+            } else {
+                "no photo"
+            };
+            let spectrum = match (&draft.spectrum, output.spectrum_digest(&draft.title)) {
+                (Some(_), None) => {
+                    review_spectra = true;
+                    "REMOVE spectrum from ZIP (existing separate files stay in place)"
+                }
+                (Some(original), Some(hash)) if hash != digest(&original.bytes) => {
+                    review_spectra = true;
+                    "REPLACE original spectrum with different OPUS data"
+                }
+                (Some(_), Some(_)) => "original spectrum bytes retained",
+                (None, Some(_)) => "OPUS spectrum included",
+                (None, None) => "no spectrum",
+            };
+            format!("{}  ·  {photo}  ·  {spectrum}", draft.title)
+        })
+        .collect();
+
+    (attachments, review_spectra)
 }
 
 fn check_existing(plan: &Plan, profile: &Profile) -> Result<Vec<String>> {

@@ -128,7 +128,7 @@ impl OpusSource {
     }
 }
 
-fn member_name(title: &str) -> Option<String> {
+pub(crate) fn member_name(title: &str) -> Option<String> {
     (filename_stem(title) == title && !title.split('.').next().unwrap_or_default().ends_with(' '))
         .then(|| format!("{title}.0"))
 }

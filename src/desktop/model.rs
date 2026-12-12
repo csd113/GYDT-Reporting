@@ -231,6 +231,9 @@ pub(super) fn parse_range(range: &str) -> Option<Percentage> {
 impl ResultRow {
     fn result(&self) -> Result<Option<DetectedResult>> {
         let Some(substance) = self.substance else {
+            if self.custom || !self.range.trim().is_empty() || !self.other.trim().is_empty() {
+                return Err("Select a substance or clear this row before exporting.".into());
+            }
             return Ok(None);
         };
         let percentage = if self.range.is_empty() && !self.custom {
@@ -290,6 +293,20 @@ impl PhotoCopy {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum SpectrumChoice {
+    Keep,
+    Replace,
+    Remove,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct ArchivedSpectrum {
+    pub(super) name: String,
+    pub(super) bytes: Arc<[u8]>,
+    pub(super) choice: SpectrumChoice,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(super) struct Draft {
     pub(super) id: Uuid,
@@ -321,6 +338,9 @@ pub(super) struct Draft {
     pub(super) code_word: String,
     pub(super) notes: String,
     pub(super) photo: Option<PhotoCopy>,
+    // A verified archive snapshot belongs to this tab, never the stored intake record.
+    #[serde(skip)]
+    pub(super) spectrum: Option<ArchivedSpectrum>,
     pub(super) channel: Channel,
     pub(super) address: String,
     pub(super) exported: bool,
@@ -355,6 +375,7 @@ impl Draft {
             code_word: String::new(),
             notes: String::new(),
             photo: None,
+            spectrum: None,
             channel: Channel::None,
             address: String::new(),
             exported: false,
@@ -451,7 +472,14 @@ impl Draft {
             results: self
                 .rows
                 .iter()
-                .filter_map(|row| row.result().transpose())
+                .enumerate()
+                .filter_map(|(index, row)| {
+                    row.result().transpose().map(|result| {
+                        result.map_err(|error| {
+                            format!("Detected substance row {}. {error}", index + 1).into()
+                        })
+                    })
+                })
                 .collect::<Result<_>>()?,
             colour: self.colour.clone(),
             colour_other: optional_text(&self.colour_other),

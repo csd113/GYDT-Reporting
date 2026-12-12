@@ -69,7 +69,15 @@ pub(super) fn reopen(path: &Path, profile: &Profile) -> Result<Draft> {
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>(photo)
         })
         .transpose()?;
-    payload.draft(id, profile, photo)
+    let mut draft = payload.draft(id, profile, photo)?;
+    if let Some((name, bytes)) = members.into_iter().find(|(name, _)| name.ends_with(".0")) {
+        draft.spectrum = Some(super::model::ArchivedSpectrum {
+            name,
+            bytes: bytes.into(),
+            choice: super::model::SpectrumChoice::Keep,
+        });
+    }
+    Ok(draft)
 }
 
 // An existing package can reserve its submission number even if its
@@ -512,6 +520,7 @@ impl Payload {
             code_word: self.client,
             notes: self.notes.unwrap_or_default(),
             photo,
+            spectrum: None,
             channel: Channel::None,
             address: String::new(),
             exported: true,

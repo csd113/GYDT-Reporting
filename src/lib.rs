@@ -22,8 +22,8 @@ pub use model::{
 pub use model::{DEFAULT_PURCHASE_CITY, purchase_cities};
 pub use opus::{MAX_OPUS_BYTES, OpusSource};
 pub use package::{
-    Contact, ExportHistoryEntry, ExportRequest, PreparedExport, prepare_export,
-    prepare_profile_export, prepare_profile_export_with_opus,
+    Contact, ExportHistoryEntry, ExportRequest, PreparedExport, Spectrum, prepare_export,
+    prepare_profile_export, prepare_profile_export_with_opus, prepare_profile_export_with_spectra,
 };
 pub use photo::Photo;
 pub use profile::{Profile, SiteDefinition};
