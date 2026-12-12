@@ -1,0 +1,681 @@
+diff --git a/contract.php b/contract.php
+index e40778a..6677d50 100644
+--- a/contract.php
++++ b/contract.php
+@@ -419,12 +419,14 @@ final class Package
+         $info = @getimagesizefromstring($bytes);
+         if (!$info || $info[2] !== IMAGETYPE_JPEG || min($info[0], $info[1]) < 1
+-            || max($info[0], $info[1]) > 4096 || $info[0] * $info[1] > 8388608
+-            || !function_exists('imagecreatefromstring')) {
++            || max($info[0], $info[1]) > 4096 || $info[0] * $info[1] > 8388608) {
+             self::invalidPhoto();
+         }
++        if (!function_exists('imagecreatefromstring') || !function_exists('imagetypes') || !(imagetypes() & IMG_JPG)) {
++            throw new Rejection('The server needs PHP GD with JPEG support. Ask an administrator to enable it.');
++        }
+         $warning = false;
+         $previous = ini_set('gd.jpeg_ignore_warning', '0');
+         if ($previous === false) {
+-            self::invalidPhoto();
++            throw new Rejection('The server cannot enable strict JPEG validation. Check PHP gd.jpeg_ignore_warning.');
+         }
+         set_error_handler(static function () use (&$warning): bool {
+diff --git a/gydt-sample-results-importer.php b/gydt-sample-results-importer.php
+index 78d6ba9..e23fc63 100644
+--- a/gydt-sample-results-importer.php
++++ b/gydt-sample-results-importer.php
+@@ -3,5 +3,6 @@
+  * Plugin Name: GYDT Sample Results Importer
+  * Description: Import format-1 sample ZIPs into editable Test Results drafts.
+- * Version: 1.0.7
++ * Version: 1.0.9-dev
++ * Requires at least: 6.2
+  * Requires PHP: 8.1
+  * Update URI: https://github.com/csd113/GYDT-Reporting
+@@ -19,4 +20,5 @@ require_once __DIR__ . '/submission-lock.php';
+ require_once __DIR__ . '/acf-contract.php';
+ require_once __DIR__ . '/import-history.php';
++require_once __DIR__ . '/media.php';
+ require_once __DIR__ . '/import.php';
+ require_once __DIR__ . '/spectrum.php';
+@@ -37,6 +39,6 @@ add_action('admin_menu', static function (): void {
+         if ($page !== false) {
+             add_action('load-' . $page, static function (): void {
+-                wp_enqueue_script(IMPORT_ACTION, plugins_url('queue.js', __FILE__), [], (string) filemtime(__DIR__ . '/queue.js'), true);
+-                wp_enqueue_style(IMPORT_ACTION, plugins_url('queue.css', __FILE__), [], (string) filemtime(__DIR__ . '/queue.css'));
++                wp_enqueue_script(IMPORT_ACTION, plugins_url('queue.js', __FILE__), [], substr(hash_file('sha256', __DIR__ . '/queue.js'), 0, 12), true);
++                wp_enqueue_style(IMPORT_ACTION, plugins_url('queue.css', __FILE__), [], substr(hash_file('sha256', __DIR__ . '/queue.css'), 0, 12));
+             });
+         }
+@@ -50,4 +52,20 @@ Spectrum::register();
+ Updater::register();
+
++function zipLimit(): int
++{
++    return max(0, min(Archive::MAX_ZIP, wp_max_upload_size()));
++}
++
++function uploadProblem(int $error): string
++{
++    return match ($error) {
++        UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE => 'The ZIP exceeds the configured upload size.',
++        UPLOAD_ERR_PARTIAL => 'The file arrived incomplete. Check the connection and choose it again.',
++        UPLOAD_ERR_NO_TMP_DIR, UPLOAD_ERR_CANT_WRITE => 'WordPress cannot write temporary uploads. Check storage and permissions.',
++        UPLOAD_ERR_EXTENSION => 'A server extension stopped the upload. Ask an administrator to check upload rules.',
++        default => 'Choose one supported ZIP and try again.',
++    };
++}
++
+ function handleUpload(): never
+ {
+@@ -68,4 +86,10 @@ function handleUpload(): never
+     $writing = false;
+     try {
++        if (!function_exists('wp_get_original_image_path') || !$GLOBALS['wpdb']->has_cap('identifier_placeholders')) {
++            throw new Rejection('Import requires WordPress 6.2 or later with database identifier support.');
++        }
++        if (is_array($file) && is_int($file['error'] ?? null) && $file['error'] !== UPLOAD_ERR_OK) {
++            throw new Rejection(uploadProblem($file['error']) . ' No draft was saved.');
++        }
+         if (!in_array($mode, ['preview', 'import'], true) || count($_FILES) !== 1 || !is_array($file)
+             || ($file['error'] ?? null) !== UPLOAD_ERR_OK || !is_string($file['tmp_name'] ?? null)
+@@ -73,9 +97,11 @@ function handleUpload(): never
+             throw new Rejection('No draft was saved. Choose one supported ZIP within the upload limit and try again.');
+         }
+-        $package = Package::load($file['tmp_name'], wp_max_upload_size());
++        $package = Package::load($file['tmp_name'], zipLimit());
+         // The authenticated page nonce authorizes a draft import. Each request
+         // independently validates its uploaded archive before any writes.
+         $writing = $mode === 'import';
+         [$state, $postId] = Import::run($package, $mode === 'preview');
++    } catch (Busy $exception) {
++        $response = ['state' => 'busy', 'message' => $exception->getMessage()];
+     } catch (UnknownOutcome $exception) {
+         $response = ['state' => 'unknown', 'message' => $writing
+@@ -95,5 +121,5 @@ function handleUpload(): never
+             'state' => $state,
+             'message' => match ($state) {
+-                'ready' => 'Ready to import.',
++                'ready' => 'Checks passed. File reservation and final media validation occur during import.',
+                 'duplicate' => 'This sample was already imported.',
+                 'imported' => 'Draft saved. Open Review draft to check it.',
+@@ -144,7 +170,22 @@ function renderPage(): void
+     <div class="wrap">
+         <h1>Import Sample Results</h1>
+-        <form id="gydt-import-queue" action="<?php echo esc_url(add_query_arg('action', IMPORT_ACTION, admin_url('admin-post.php'))); ?>" method="post" enctype="multipart/form-data">
++        <p>Importer 1.0.9-dev · Maximum ZIP size <?php echo esc_html(size_format(zipLimit(), 2)); ?>.
++            Each photo and spectrum must fit within 4 MiB. The full request, including form fields,
++            must fit the server POST limit of <?php echo esc_html(ini_get('post_max_size') ?: 'unlimited'); ?>.
++            A hosting provider may set a lower limit.</p>
++        <?php if (current_user_can('manage_options')) : ?>
++        <details><summary>Import requirements</summary>
++            <p>Use WordPress 6.2+, 64-bit PHP 8.1+, mysqli, InnoDB, advisory locks, no external object cache,
++            the Vancouver timezone and matching Test Results ACF fields. MySQL 8 requires readable transaction
++            instrumentation. MariaDB uses its session transaction state.</p>
++            <p><?php echo esc_html(sprintf('PHP %s (%d-bit) · GD JPEG %s · SimpleXML %s · ACF %s · External object cache %s · Timezone %s',
++                PHP_VERSION, PHP_INT_SIZE * 8, function_exists('imagetypes') && (imagetypes() & IMG_JPG) ? 'yes' : 'no',
++                function_exists('simplexml_load_file') ? 'yes' : 'no', function_exists('update_field') ? 'yes' : 'no',
++                wp_using_ext_object_cache() ? 'on' : 'off', wp_timezone_string())); ?></p>
++        </details>
++        <?php endif; ?>
++        <form id="gydt-import-queue" data-limit="<?php echo (int) zipLimit(); ?>" action="<?php echo esc_url(add_query_arg('action', IMPORT_ACTION, admin_url('admin-post.php'))); ?>" method="post" enctype="multipart/form-data">
+             <?php wp_nonce_field(IMPORT_ACTION, '_wpnonce', false); ?>
+-            <p id="gydt-upload-help">Choose or drop up to 20 sample ZIPs. Each successful import saves a draft. Sample photos go into the WordPress Media Library and can be viewed by direct link even while the Result is a draft. Review drafts in Test Results before publishing.</p>
++            <p id="gydt-upload-help">Choose or drop up to 20 sample ZIPs. Each successful import saves a draft. New photos and OPUS spectra go into the Media Library. Direct links may work even while the Result is a draft. Legacy private spectra keep their staff-only access. Review drafts in Test Results before publishing.</p>
+             <div id="gydt-zip-drop" role="group" aria-labelledby="gydt-drop-label" aria-describedby="gydt-upload-help">
+                 <strong id="gydt-drop-label">Drop sample ZIPs here</strong>
+diff --git a/import.php b/import.php
+index edfab0e..e4ea4e7 100644
+--- a/import.php
++++ b/import.php
+@@ -72,5 +72,8 @@ final class Import
+         try {
+             if (!SubmissionLock::acquire()) {
+-                throw new Rejection('Test Results is busy or unavailable. No draft was saved. Try the same ZIP again.');
++                if (SubmissionLock::busy()) {
++                    throw new Busy(SubmissionLock::problem());
++                }
++                throw new Rejection(SubmissionLock::problem() . ' No draft was saved.');
+             }
+             try {
+@@ -102,5 +105,7 @@ final class Import
+             throw new Rejection('The computer’s export timestamp is outside the supported WordPress date range. No draft was saved.');
+         }
++        self::requireTransactions();
+         self::checkCatalogue($package->data);
++        $media = new MediaFiles($package->id);
+         if ($package->photo !== null && !current_user_can('upload_files')) {
+             throw new Rejection($preview
+@@ -110,9 +115,13 @@ final class Import
+         if ($package->photo !== null
+             && (strlen($package->photo) > wp_max_upload_size()
+-                || wp_check_filetype('sample.jpg')['type'] !== 'image/jpeg')) {
++                || wp_check_filetype(MediaFiles::name($package, false))['type'] !== 'image/jpeg')) {
+             throw new Rejection('The photo is over the site’s size limit or JPEGs are disabled. No draft was saved.');
+         }
++        if ($package->photo !== null) {
++            $media->check($package->collectionDate->format('Y-m-d H:i:s'));
++        }
+         if ($package->spectrum !== null) {
+             Spectrum::preflight($package);
++            $media->check($localExport->format('Y-m-d H:i:s'));
+         }
+         return [self::acfValues($package->data), $localExport->format('Y-m-d H:i:s')];
+@@ -153,5 +162,5 @@ final class Import
+         if (!function_exists('simplexml_load_file') || !is_readable($source)
+             || hash_file('sha256', $source) !== Package::CATALOGUE) {
+-            throw new Rejection('The approved substance catalogue is unavailable.');
++            throw new Rejection('Check PHP SimpleXML and the approved importer catalogue file and checksum.');
+         }
+         $xml = @simplexml_load_file($source, \SimpleXMLElement::class, LIBXML_NONET);
+@@ -213,5 +222,5 @@ final class Import
+         $attachment = 0;
+         $uploadPath = null;
+-        $spectrumFile = null;
++        $media = new MediaFiles($package->id);
+         $inserted = [];
+         self::requireTransactions();
+@@ -234,5 +243,4 @@ final class Import
+             self::COLLECTION_DATE => $package->data['collection_date'],
+             self::FINGERPRINT => $package->fingerprint,
+-            ImportHistory::OWNER_DAY => ImportHistory::ownerDay($draft['post_author'], ImportHistory::clock()['day']),
+         ];
+         if (!self::standardTitle($draft['post_title'])) {
+@@ -244,5 +252,6 @@ final class Import
+         // WordPress normally runs this even when PHP exits before the request can catch a failure.
+         // Never delete files on an uncertain commit, or if this transaction can no longer be proved.
+-        $shutdown = static function () use ($origin, &$transactionStarted, &$savepoint, &$commitSent, &$inserted, &$uploadPath, &$spectrumFile): void {
++        $shutdown = static function () use ($origin, &$transactionStarted, &$savepoint, &$commitSent, &$inserted, $media): void {
++            $media->cleanupTemps();
+             if (!$transactionStarted || $commitSent) {
+                 return;
+@@ -250,8 +259,5 @@ final class Import
+             try {
+                 if (self::rollbackWrite($origin, $savepoint, $inserted)) {
+-                    if ($uploadPath !== null) {
+-                        self::removeRolledBackPhoto($uploadPath);
+-                    }
+-                    Spectrum::removeRolledBack($spectrumFile);
++                    $media->rollback();
+                 }
+             } finally {
+@@ -280,10 +286,10 @@ final class Import
+                 self::attachPhoto(
+                     $postId, $draft, $package->collectionDate->format('Y-m-d H:i:s'),
+-                    $package->photo, $attachment, $uploadPath, $inserted
++                    $package, $media, $attachment, $uploadPath, $inserted
+                 );
+             }
+
+             if ($package->spectrum !== null) {
+-                $spectrumId = Spectrum::attach($postId, $draft, $package, $spectrumFile, $inserted);
++                $spectrumId = Spectrum::attach($postId, $draft, $package, $media, $inserted);
+                 $fields[Spectrum::FIELD] = $spectrumId;
+                 self::writeAcf($postId, [Spectrum::FIELD => $spectrumId]);
+@@ -292,4 +298,7 @@ final class Import
+                 throw new UnknownOutcome();
+             }
++            // Attribute the result at finalization, after potentially slow media work.
++            $meta[ImportHistory::OWNER_DAY] = ImportHistory::ownerDay($draft['post_author'], ImportHistory::clock()['day']);
++            self::writeMeta($postId, ImportHistory::OWNER_DAY, $meta[ImportHistory::OWNER_DAY]);
+             // Finish normal write hooks before certifying the stored draft and native attachment.
+             self::verifyDraft($postId, $draft, $fields, $meta, $attachment);
+@@ -297,5 +306,5 @@ final class Import
+                 self::verifyPhoto($attachment, $postId, $draft['post_author'], $uploadPath, $package->photo);
+             }
+-            if ($package->spectrum !== null && !Spectrum::matchesMedia($postId, $package, $spectrumFile)) {
++            if ($package->spectrum !== null && !Spectrum::matchesMedia($postId, $package, $media)) {
+                 throw new Rejection('WordPress couldn’t verify the existing Spectra File field and its attachment. No draft was saved.');
+             }
+@@ -320,7 +329,5 @@ final class Import
+             }
+             if ($rolledBack && !$commitSent) {
+-                $spectrumRemoved = Spectrum::removeRolledBack($spectrumFile);
+-                $photoRemoved = $uploadPath === null || self::removeRolledBackPhoto($uploadPath);
+-                if (!$spectrumRemoved || !$photoRemoved) {
++                if (!$media->rollback() || !$media->cleanupTemps()) {
+                     throw new Rejection('No draft was saved. Ask an administrator to check the Media Library upload before retrying.');
+                 }
+@@ -334,4 +341,5 @@ final class Import
+         } finally {
+             remove_action('shutdown', $shutdown, PHP_INT_MIN);
++            $media->cleanupTemps();
+         }
+         if (!SubmissionLock::inAutocommit() || !self::hasCompletion($postId, $package->fingerprint)) {
+@@ -388,12 +396,17 @@ final class Import
+             ...$tables
+         ));
+-        if (wp_using_ext_object_cache() || count($engines) !== count($tables) || array_diff($engines, ['InnoDB'])
+-            || !SubmissionLock::inAutocommit()) {
+-            throw new Rejection('The WordPress database cannot guarantee a transactional import.');
++        if (wp_using_ext_object_cache()) {
++            throw new Rejection('The external object cache prevents a verified rollback. Ask an administrator to review the cache configuration.');
++        }
++        if ($wpdb->last_error !== '' || count($engines) !== count($tables) || array_diff($engines, ['InnoDB'])) {
++            throw new Rejection('Cannot verify all six WordPress tables as InnoDB. Check table engines and database permissions.');
++        }
++        if (!SubmissionLock::inAutocommit()) {
++            throw new Rejection('Cannot verify an idle database session. No draft was saved.');
+         }
+     }
+
+     private static function attachPhoto(
+-        int $postId, array $draft, string $uploadDate, string $bytes,
++        int $postId, array $draft, string $uploadDate, Package $package, MediaFiles $media,
+         int &$attachment, ?string &$uploadPath, array &$inserted
+     ): void {
+@@ -405,21 +418,10 @@ final class Import
+         require_once ABSPATH . 'wp-admin/includes/image.php';
+
+-        // Keep the validated submission basename. Refuse any collision rather than
+-        // overwriting another import or silently giving the image a different name.
+-        $uploads = wp_upload_dir($uploadDate);
+-        $directory = empty($uploads['error']) ? realpath($uploads['path']) : false;
+-        $name = Package::filenameStem($draft['post_title']) . '.jpg';
+-        if ($directory === false) {
+-            throw new Rejection('The WordPress uploads folder isn’t available. No draft was saved.');
+-        }
+-        if (self::photoFiles($directory . '/' . $name) !== []) {
+-            throw new Rejection('A sample photo already uses this submission filename. The existing photo was not changed and no draft was saved.');
+-        }
+-        $tmp = wp_tempnam($name);
+-        if (!$tmp) {
+-            throw new Rejection('WordPress couldn’t prepare the sample JPG. No draft was saved.');
+-        }
++        $bytes = $package->photo;
++        $directory = $media->reserve($uploadDate);
++        $name = MediaFiles::name($package, false);
++        $tmp = $media->temporary($name);
+         $expected = $directory . '/' . $name;
+-        $verifyDestination = static function (mixed $move, array $upload, string $path) use ($tmp, $expected, $bytes, &$uploadPath): mixed {
++        $verifyDestination = static function (mixed $move, array $upload, string $path) use ($tmp, $expected, $bytes, &$uploadPath, $media): mixed {
+             if (($upload['tmp_name'] ?? null) !== $tmp) {
+                 return $move;
+@@ -437,4 +439,5 @@ final class Import
+             $uploadPath = $expected; // Only a successfully created file can be rolled back.
+             try {
++                $media->created($expected, $owned);
+                 if (fwrite($owned, $bytes) !== strlen($bytes) || !fflush($owned)) {
+                     throw new Rejection('WordPress couldn’t write the complete sample photo. No draft was saved.');
+@@ -452,5 +455,5 @@ final class Import
+             add_filter('pre_move_uploaded_file', $verifyDestination, PHP_INT_MAX, 3);
+             try {
+-                $file = wp_handle_sideload($upload, ['test_form' => false], $uploadDate);
++                $file = $media->sideload($upload, $uploadDate, $directory);
+             } finally {
+                 remove_filter('pre_move_uploaded_file', $verifyDestination, PHP_INT_MAX);
+@@ -472,11 +475,11 @@ final class Import
+             $attachment = $id;
+             $inserted[] = $id;
+-            wp_update_attachment_metadata($id, wp_generate_attachment_metadata($id, $file['file']));
++            $media->derivatives($id, $uploadPath);
+             if (!set_post_thumbnail($postId, $id)) {
+                 throw new Rejection('WordPress couldn’t set the Featured Image. No draft was saved.');
+             }
+         } finally {
+-            if (is_file($tmp)) {
+-                wp_delete_file($tmp);
++            if (!$media->cleanupTemps()) {
++                throw new Rejection('The temporary JPG could not be removed. Ask an administrator to check storage.');
+             }
+         }
+@@ -500,40 +503,4 @@ final class Import
+     }
+
+-    private static function photoFiles(string $path): ?array
+-    {
+-        $stem = preg_quote(pathinfo($path, PATHINFO_FILENAME), '/');
+-        $directory = dirname($path);
+-        if (realpath($directory) !== $directory) {
+-            return null;
+-        }
+-        $entries = glob(addcslashes(substr($path, 0, -4), '\\*?[]') . '*');
+-        if ($entries === false) {
+-            return null;
+-        }
+-        $files = [];
+-        foreach ($entries as $entry) {
+-            if (!preg_match('/\A' . $stem . '(?:-scaled|-rotated)?(?:-[0-9]+x[0-9]+)?\.(?:jpg|jpeg|webp|avif)\z/D', basename($entry))) {
+-                continue;
+-            }
+-            if (is_link($entry) || !is_file($entry)) {
+-                return null;
+-            }
+-            $files[] = $entry;
+-        }
+-        return $files;
+-    }
+-
+-    private static function removeRolledBackPhoto(string $path): bool
+-    {
+-        $files = self::photoFiles($path);
+-        if ($files === null) {
+-            return false;
+-        }
+-        foreach ($files as $file) {
+-            wp_delete_file_from_directory($file, dirname($path));
+-        }
+-        return self::photoFiles($path) === [];
+-    }
+-
+     private static function insertPost(array $fields, array &$inserted): int
+     {
+@@ -796,5 +763,23 @@ final class Import
+         }
+
+-        self::assertTitleAvailable($package->data['submission_number'], $package->data['site'], $package->data['analysis_date']);
++        $title = $package->data['submission_number'];
++        self::assertTitleAvailable($title, $package->data['site'], $package->data['analysis_date']);
++        if (self::standardTitle($title)) {
++            global $wpdb;
++            $split = strrpos($title, '-') + 1;
++            $prefix = substr($title, 0, $split);
++            $digits = ltrim(substr($title, $split), '0');
++            // Flag only a different spelling of the same valid serial. Never
++            // collapse identities or renumber previously stored results.
++            $other = $wpdb->get_var($wpdb->prepare(
++                "SELECT ID FROM $wpdb->posts WHERE post_type='results' AND post_status <> 'auto-draft'
++                 AND post_title LIKE %s AND post_title REGEXP %s AND BINARY post_title <> BINARY %s LIMIT 1",
++                $wpdb->esc_like($prefix) . '%', '^' . $prefix . '0{' . max(0, 3 - strlen($digits)) . ',}' . $digits . '$', $title
++            ));
++            self::checkQuery();
++            if ($other !== null) {
++                throw new Conflict(null, 'A Result uses a different zero padding for this sample number. Review both submission numbers before importing.');
++            }
++        }
+         return null;
+     }
+@@ -959,4 +944,8 @@ final class Import
+ }
+
++final class Busy extends \RuntimeException
++{
++}
++
+ final class Conflict extends \RuntimeException
+ {
+diff --git a/queue.js b/queue.js
+index df99413..0402bfc 100644
+--- a/queue.js
++++ b/queue.js
+@@ -19,5 +19,5 @@
+     const responseTimeoutMs = 60_000;
+     const marks = {
+-        queued: '·', uploading: '↑', processing: '…', imported: '✓', duplicate: '↪',
++        busy: 'Ⅱ', queued: '·', uploading: '↑', processing: '…', imported: '✓', duplicate: '↪',
+         failed: '×', conflict: '!', trash: '–', ready: '–', canceled: '–', timeout: '×', paused: 'Ⅱ',
+     };
+@@ -400,5 +400,5 @@
+
+     function readResult(payload, importing) {
+-        const expected = [importing ? 'imported' : 'ready', 'duplicate', 'trash', 'conflict', 'failed', 'unknown'];
++        const expected = [importing ? 'imported' : 'ready', 'duplicate', 'trash', 'conflict', 'failed', 'unknown', 'busy'];
+         try {
+             const result = JSON.parse(payload);
+@@ -414,4 +414,7 @@
+     function send(entry, mode) {
+         const importing = mode === 'import';
++        if (entry.file.size > Number(form.dataset.limit)) {
++            return Promise.resolve({state: 'failed', message: 'ZIP exceeds this site’s upload limit. No upload was attempted.'});
++        }
+         const phase = importing ? 'validate the ZIP and save the draft' : 'check for an existing draft';
+         setStatus(entry, 'uploading', 'Uploading', 'To ' + phase + '.');
+@@ -574,7 +577,7 @@
+         const label = {
+             imported: 'Draft saved', duplicate: 'Already imported', trash: 'In Trash', conflict: 'Needs review',
+-            ready: 'Ready to import', failed: checkOnly ? 'Check failed' : 'Failed',
++            ready: 'Checks passed', failed: checkOnly ? 'Check failed' : 'Failed',
+         }[result.state];
+-        const detail = result.state === 'ready' ? 'No draft was created. Use Choose sample ZIPs to import this file.'
++        const detail = result.state === 'ready' ? result.message + ' No draft was created.'
+             : ['imported', 'duplicate'].includes(result.state) ? '' : result.message;
+         setStatus(entry, result.state, label, detail);
+@@ -599,5 +602,5 @@
+                 result = await send(entry, 'import');
+             }
+-            if (['disconnected', 'unconfirmed', 'unknown'].includes(result.state)
++            if (['disconnected', 'unconfirmed', 'unknown', 'busy'].includes(result.state)
+                 || (!current.checkOnly && checking && result.state === 'failed') || (retrying && result.state === 'timeout')) {
+                 pause(current, entry, result, checking);
+diff --git a/spectrum.php b/spectrum.php
+index a5e5de5..469bacd 100644
+--- a/spectrum.php
++++ b/spectrum.php
+@@ -60,6 +60,6 @@ final class Spectrum
+             throw new Rejection('This account can’t add a Spectra File. No draft was saved.');
+         }
+-        $name = $package->spectrumName;
+-        if ($name === null || $package->spectrum === null || strlen($package->spectrum) > wp_max_upload_size()
++        $name = MediaFiles::name($package, true);
++        if ($package->spectrumName === null || $package->spectrum === null || strlen($package->spectrum) > wp_max_upload_size()
+             || sanitize_file_name($name) !== $name || wp_check_filetype($name)['type'] !== self::MIME) {
+             throw new Rejection('The Spectra File does not meet the site’s existing filename, size or file-type rules. No draft was saved.');
+@@ -80,5 +80,5 @@ final class Spectrum
+
+     /** Attach as native Media Library content, using the same date and field validation as a manual upload. */
+-    public static function attach(int $id, array $draft, Package $package, ?array &$owned, array &$inserted): int
++    public static function attach(int $id, array $draft, Package $package, MediaFiles $files, array &$inserted): int
+     {
+         if (!Import::lockedTransaction()) {
+@@ -90,14 +90,10 @@ final class Spectrum
+
+         $date = $draft['post_date']; // media_handle_upload() uses the parent Result's date.
+-        $uploads = wp_upload_dir($date);
+-        $directory = empty($uploads['error']) ? realpath($uploads['path']) : false;
+-        $name = $package->spectrumName;
++        $directory = $files->reserve($date);
++        $name = MediaFiles::name($package, true);
+         $bytes = $package->spectrum;
+-        $tmp = $directory === false ? false : wp_tempnam($name);
+-        if (!$tmp) {
+-            throw new Rejection('WordPress couldn’t prepare the Spectra File in the Media Library. No draft was saved.');
+-        }
++        $tmp = $files->temporary($name);
+         $expected = $directory . '/' . $name;
+-        $moveExact = static function (mixed $move, array $upload, string $path) use ($tmp, $expected, $bytes, &$owned): mixed {
++        $moveExact = static function (mixed $move, array $upload, string $path) use ($tmp, $expected, $bytes, $files): mixed {
+             if (($upload['tmp_name'] ?? null) !== $tmp) {
+                 return $move;
+@@ -111,9 +107,5 @@ final class Spectrum
+             }
+             try {
+-                $stat = fstat($file);
+-                if ($stat === false) {
+-                    throw new UnknownOutcome();
+-                }
+-                $owned = ['path' => $expected, 'dev' => $stat['dev'], 'ino' => $stat['ino']];
++                $files->created($expected, $file);
+                 if (fwrite($file, $bytes) !== strlen($bytes) || !fflush($file)) {
+                     throw new Rejection('WordPress couldn’t write the complete Spectra File. No draft was saved.');
+@@ -142,10 +134,10 @@ final class Spectrum
+             add_filter('wp_check_filetype_and_ext', $validatedZero, PHP_INT_MAX, 3);
+             try {
+-                $media = wp_handle_sideload($upload, ['test_form' => false], $date);
++                $media = $files->sideload($upload, $date, $directory);
+             } finally {
+                 remove_filter('wp_check_filetype_and_ext', $validatedZero, PHP_INT_MAX);
+                 remove_filter('pre_move_uploaded_file', $moveExact, PHP_INT_MAX);
+             }
+-            if ($owned === null || ($media['type'] ?? null) !== self::MIME || empty($media['url'])
++            if (!$files->owns($expected) || ($media['type'] ?? null) !== self::MIME || empty($media['url'])
+                 || realpath($media['file'] ?? '') !== $expected) {
+                 throw new Rejection('WordPress rejected the Spectra File upload. No draft was saved.');
+@@ -154,5 +146,5 @@ final class Spectrum
+                 'post_mime_type' => $media['type'],
+                 'guid' => $media['url'],
+-                'post_title' => sanitize_text_field(wp_basename($name, '.0')),
++                'post_title' => sanitize_text_field(wp_basename($package->spectrumName, '.0')),
+                 'post_status' => 'inherit',
+                 'post_author' => $draft['post_author'],
+@@ -165,11 +157,11 @@ final class Spectrum
+             return $attachment;
+         } finally {
+-            if (is_file($tmp)) {
+-                wp_delete_file($tmp);
++            if (!$files->cleanupTemps()) {
++                throw new Rejection('The temporary spectrum could not be removed. Ask an administrator to check storage.');
+             }
+         }
+     }
+
+-    public static function matchesMedia(int $id, Package $package, ?array $owned = null): bool
++    public static function matchesMedia(int $id, Package $package, ?MediaFiles $files = null): bool
+     {
+         $values = get_post_meta($id, self::FIELD, false);
+@@ -183,30 +175,10 @@ final class Spectrum
+         return $attachment && $attachment->post_type === 'attachment' && $attachment->post_status === 'inherit'
+             && (int) $attachment->post_parent === $id && $attachment->post_mime_type === self::MIME
+-            && is_string($path) && !is_link($path) && is_file($path) && wp_basename($path) === $package->spectrumName
+-            && ($owned === null || ($owned['path'] === $path && self::ownsFile($owned)))
++            && is_string($path) && !is_link($path) && is_file($path) && in_array(wp_basename($path), [$package->spectrumName, MediaFiles::name($package, true)], true)
++            && ($files === null || ($real = realpath($path)) && $files->owns($real))
+             && filesize($path) === strlen($package->spectrum)
+             && hash_file('sha256', $path) === $package->spectrumHash;
+     }
+
+-    private static function ownsFile(array $owned): bool
+-    {
+-        clearstatcache(true, $owned['path']);
+-        $stat = @lstat($owned['path']);
+-        return $stat && !is_link($owned['path']) && is_file($owned['path'])
+-            && $stat['dev'] === $owned['dev'] && $stat['ino'] === $owned['ino'];
+-    }
+-
+-    public static function removeRolledBack(?array $owned): bool
+-    {
+-        if ($owned === null) {
+-            return true;
+-        }
+-        if (!self::ownsFile($owned)) {
+-            return false;
+-        }
+-        wp_delete_file_from_directory($owned['path'], dirname($owned['path']));
+-        return !file_exists($owned['path']) && !is_link($owned['path']);
+-    }
+-
+     public static function matchesLegacy(int $id, Package $package): bool
+     {
+diff --git a/submission-lock.php b/submission-lock.php
+index 15d35bf..2bee2a1 100644
+--- a/submission-lock.php
++++ b/submission-lock.php
+@@ -11,7 +11,22 @@ final class SubmissionLock
+     private static bool $transaction = false;
+     private static bool $discarded = false;
++    private static bool $busy = false;
++    private static string $problem = '';
++
++    public static function busy(): bool
++    {
++        return self::$busy;
++    }
++
++    public static function problem(): string
++    {
++        return self::$problem;
++    }
++
+     public static function acquire(): bool
+     {
+         global $wpdb;
++        self::$busy = false;
++        self::$problem = 'WordPress needs a working mysqli connection for imports.';
+         if (self::$discarded || !$wpdb->dbh instanceof \mysqli) {
+             return false;
+@@ -25,5 +40,12 @@ final class SubmissionLock
+         }
+         $connection = $wpdb->dbh;
+-        if (!self::cleanLink($connection) || !self::lockLink($connection)) {
++        $state = self::state($connection);
++        if ($state !== '0') {
++            self::$problem = $state === null
++                ? 'Cannot verify the database transaction state. Check MariaDB support or MySQL Performance Schema access and transaction instrumentation.'
++                : 'The database connection already has a transaction or autocommit is disabled. Ask an administrator to check database hooks.';
++            return false;
++        }
++        if (!self::lockLink($connection)) {
+             return false;
+         }
+@@ -39,14 +61,39 @@ final class SubmissionLock
+     }
+
+-    private static function cleanLink(\mysqli $connection): bool
++    // Always inspect the actual writer session, without wpdb retries, hooks or test writes.
++    // 0 = idle, 1 = in transaction, 2 = autocommit disabled. Unknown must fail closed.
++    private static function state(\mysqli $connection): ?string
+     {
+-        // Use the existing driver link so an ambient transaction cannot trigger wpdb retry or query hooks.
+-        return self::linkValue($connection, 'SELECT @@in_transaction = 0 AND @@autocommit = 1') === '1';
++        $version = self::linkValue($connection, 'SELECT VERSION()');
++        if ($version !== null && stripos($version, 'MariaDB') !== false) {
++            return self::linkValue($connection, 'SELECT IF(@@autocommit, @@in_transaction, 2)');
++        }
++        if (!$version || !preg_match('/^8\./', $version)) {
++            return null;
++        }
++        // MySQL 8 has no @@in_transaction. Do not mistake missing instrumentation
++        // or an inaccessible thread for an idle connection. Ignore a completed event.
++        return self::linkValue($connection, "SELECT CASE
++                WHEN @@autocommit <> 1 THEN 2
++                WHEN e.STATE = 'ACTIVE' AND e.END_EVENT_ID IS NULL THEN 1
++                WHEN e.THREAD_ID IS NULL OR e.STATE IN ('COMMITTED', 'ROLLED BACK') THEN 0
++                ELSE NULL END
++            FROM performance_schema.threads t
++            LEFT JOIN performance_schema.events_transactions_current e ON e.THREAD_ID=t.THREAD_ID
++            WHERE t.PROCESSLIST_ID=CONNECTION_ID() AND t.INSTRUMENTED='YES'
++              AND EXISTS (SELECT 1 FROM performance_schema.setup_instruments WHERE NAME='transaction' AND ENABLED='YES')
++              AND (SELECT COUNT(*) FROM performance_schema.setup_consumers
++                   WHERE NAME IN ('global_instrumentation','thread_instrumentation','events_transactions_current')
++                     AND ENABLED='YES')=3");
+     }
+
+     private static function lockLink(\mysqli $connection): bool
+     {
+-        $name = self::name(); // Fixed prefix and hex digest only.
+-        return self::linkValue($connection, "SELECT GET_LOCK('$name', 10)") === '1';
++        $name = self::name();
++        $result = self::linkValue($connection, "SELECT GET_LOCK('$name', 10)");
++        self::$busy = $result === '0';
++        self::$problem = self::$busy ? 'Another import is in progress. Try again shortly.'
++            : 'WordPress could not acquire a database advisory lock. Ask an administrator to check lock support.';
++        return $result === '1';
+     }
+
+@@ -81,5 +128,5 @@ final class SubmissionLock
+     public static function inTransaction(): bool
+     {
+-        return self::$transaction && self::held() && self::linkValue(self::$connection, 'SELECT @@in_transaction') === '1';
++        return self::$transaction && self::held() && self::state(self::$connection) === '1';
+     }
+
+@@ -104,5 +151,5 @@ final class SubmissionLock
+     public static function inAutocommit(): bool
+     {
+-        return self::held() && self::cleanLink(self::$connection);
++        return self::held() && self::state(self::$connection) === '0';
+     }
+
+diff --git a/zip.php b/zip.php
+index e86ebfb..d8a09c3 100644
+--- a/zip.php
++++ b/zip.php
+@@ -15,6 +15,9 @@ final class Archive
+     public function __construct(string $path, int $limit)
+     {
+-        if (PHP_INT_SIZE !== 8 || $limit < 1) {
+-            throw new Rejection('The local importer cannot process ZIPs within the configured limit.');
++        if (PHP_INT_SIZE !== 8) {
++            throw new Rejection('Import requires 64-bit PHP 8.1 or newer.');
++        }
++        if ($limit < 1) {
++            throw new Rejection('WordPress reports no available upload space. Check storage quota and PHP limits.');
+         }
+         $limit = min($limit, self::MAX_ZIP);
+@@ -45,4 +48,7 @@ final class Archive
+             $content = substr($this->bytes, $offset, $compressed);
+         } else {
++            if (!function_exists('inflate_init')) {
++                throw new Rejection('The server needs PHP zlib to read compressed sample ZIPs.');
++            }
+             $stream = inflate_init(ZLIB_ENCODING_RAW);
+             $content = '';

@@ -2,7 +2,7 @@
 set -eu
 
 die() { printf '%s\n' "$1" >&2; exit 2; }
-[ "$#" -eq 2 ] || die "Usage: $0 /path/to/released-v1.0.2.zip /path/to/new-v1.0.7.zip"
+[ "$#" -eq 2 ] || die "Usage: $0 /path/to/released-v1.0.2.zip /path/to/new-v1.0.9-dev.zip"
 
 source_dir=$(cd -P "$(dirname "$0")" && pwd)
 case "$1" in /*) baseline=$1 ;; *) baseline="$PWD/$1" ;; esac
@@ -23,22 +23,23 @@ plugin=gydt-sample-results-importer
 UNZIP= UNZIPOPT= unzip -q "$baseline" -d "$stage"
 (
     cd "$stage/$plugin"
-    for patch in 01-private-spectra 02-shared-uploads 03-canonical-jpg 04-version 05-updater 06-rollover-boundary 07-native-spectra 08-purchase-city; do
+    for patch in 01-private-spectra 02-shared-uploads 03-canonical-jpg 04-version 05-updater 06-rollover-boundary 07-native-spectra 08-purchase-city 09-import-readiness; do
         git apply --unidiff-zero "$source_dir/production-patches/$patch.patch"
     done
     cp "$source_dir/production-patches/updater.php" updater.php
-    for f in acf-contract.php contract.php "$plugin.php" import-history.php import.php \
+    cp "$source_dir/production-patches/media.php" media.php
+    for f in acf-contract.php contract.php "$plugin.php" import-history.php import.php media.php \
         queue.css queue.js spectrum.php submission-lock.php substances-catalog.xml updater.php zip.php; do
         [ -f "$f" ] && [ ! -L "$f" ] || die "Missing production plugin source file."
         TZ=UTC touch -t 200001010000 "$f"
     done
-    [ "$(sed -n '/^ \* Version: /p' "$plugin.php")" = ' * Version: 1.0.7' ] || die "Wrong plugin version."
+    [ "$(sed -n '/^ \* Version: /p' "$plugin.php")" = ' * Version: 1.0.9-dev' ] || die "Wrong plugin version."
 )
 (
     cd "$stage"
     TZ=UTC ZIPOPT= zip -q -X "$archive" \
         "$plugin/acf-contract.php" "$plugin/contract.php" "$plugin/$plugin.php" \
-        "$plugin/import-history.php" "$plugin/import.php" "$plugin/queue.css" "$plugin/queue.js" \
+        "$plugin/import-history.php" "$plugin/import.php" "$plugin/media.php" "$plugin/queue.css" "$plugin/queue.js" \
         "$plugin/spectrum.php" "$plugin/submission-lock.php" "$plugin/substances-catalog.xml" "$plugin/updater.php" "$plugin/zip.php"
 )
 UNZIP= UNZIPOPT= unzip -tq "$archive" >/dev/null

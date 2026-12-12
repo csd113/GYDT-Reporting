@@ -708,6 +708,19 @@ fn standard_title(title: &str) -> bool {
             .is_ok_and(|date| date.year() >= 1000)
 }
 
+fn ambiguous_serial(a: &str, b: &str) -> bool {
+    if a == b {
+        return false;
+    }
+    let (Some((left, x)), Some((right, y))) = (a.rsplit_once('-'), b.rsplit_once('-')) else {
+        return false;
+    };
+    left == right
+        && x.trim_start_matches('0') == y.trim_start_matches('0')
+        && standard_title(a)
+        && standard_title(b)
+}
+
 fn same_scope(a: &ExportHistoryEntry, b: &ExportHistoryEntry) -> bool {
     a.submission_number == b.submission_number
         && (standard_title(&a.submission_number)
@@ -727,6 +740,19 @@ fn collect_history(
             site: sample.site,
             analysis_date: sample.analysis_date,
         };
+        if history
+            .iter()
+            .chain(request.history)
+            .any(|other: &ExportHistoryEntry| {
+                other.id != entry.id
+                    && ambiguous_serial(&entry.submission_number, &other.submission_number)
+            })
+        {
+            return Err(invalid(
+                "submission number",
+                "A sample uses a different zero padding for this serial. Review both numbers before exporting.",
+            ));
+        }
         if history
             .iter()
             .any(|other: &ExportHistoryEntry| other.id == entry.id || same_scope(&entry, other))
@@ -819,6 +845,22 @@ fn package(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn serial_ambiguity_preserves_distinct_custom_and_historical_titles() {
+        let first = "3-901-2026-11-30-001";
+        assert!(ambiguous_serial(first, "3-901-2026-11-30-0001"));
+        for title in [
+            first,
+            "3-901-2026-11-30-01",
+            "3-902-2026-11-30-0001",
+            "3-901-2026-11-29-0001",
+            "3-901-2026-11-30-1000",
+        ] {
+            assert!(!ambiguous_serial(first, title));
+        }
+        assert!(!ambiguous_serial("custom-001", "custom-0001"));
+    }
 
     #[test]
     fn generating_codes_skips_entered_and_newly_reserved_codes() -> Result<(), ExportError> {

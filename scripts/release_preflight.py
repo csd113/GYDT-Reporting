@@ -166,6 +166,8 @@ def check_zip(path, kind, version):
         {APP_EXE, "GYDT-camera.exe"} if version == "1.0.4" else {APP_EXE},
         {PLUGIN + "/" + name for name in PLUGIN_FILES},
     ][kind]
+    if kind == 2 and tuple(map(int, version.split("."))) >= (1, 0, 9):
+        expected.add(PLUGIN + "/media.php")
     with zipfile.ZipFile(path) as z:
         members = [item for item in z.infolist() if not item.is_dir()]
         require(len(members) == len(expected) and {i.filename for i in members} == expected,

@@ -66,11 +66,11 @@ final class LockDatabase
         if (str_starts_with($sql, 'SELECT IS_USED_LOCK')) {
             return $this->held ? '1' : '0';
         }
-        if ($sql === 'SELECT @@in_transaction = 0 AND @@autocommit = 1') {
-            return $this->stateUnknown ? null : ($this->inTransaction ? '0' : '1');
+        if ($sql === 'SELECT VERSION()') {
+            return '11.4-MariaDB';
         }
-        if ($sql === 'SELECT @@in_transaction') {
-            return $this->inTransaction ? '1' : '0';
+        if ($sql === 'SELECT IF(@@autocommit, @@in_transaction, 2)') {
+            return $this->stateUnknown ? null : ($this->inTransaction ? '1' : '0');
         }
         if (str_starts_with($sql, 'SELECT RELEASE_LOCK')) {
             ++$this->releaseCount;
@@ -111,7 +111,7 @@ $case = $argv[1];
 if (in_array($case, ['timeout', 'ambient'], true)) {
     $wpdb->timeout = $case === 'timeout';
     $wpdb->inTransaction = $case === 'ambient';
-    if (SubmissionLock::acquire() || $wpdb->held || $wpdb->reconnect_retries !== 5 || $wpdb->releaseCount !== 0
+    if (SubmissionLock::acquire() || SubmissionLock::busy() !== ($case === 'timeout') || $wpdb->held || $wpdb->reconnect_retries !== 5 || $wpdb->releaseCount !== 0
         || $wpdb->closeCount !== 0 || $wpdb->inTransaction !== ($case === 'ambient')
         || $wpdb->acquireCount !== ($case === 'timeout' ? 1 : 0)) {
         throw new RuntimeException('A timed-out lock must not authorize a write or release a lock it did not obtain.');
