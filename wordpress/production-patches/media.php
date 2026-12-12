@@ -136,7 +136,7 @@ final class MediaFiles
     public function derivatives(int $id, string $path): void
     {
         $directory = dirname($path);
-        $track = function ($metadata, int $attachment) use ($id, $directory) {
+        $track = function ($metadata, int $attachment) use ($id, $directory, $path) {
             if ($attachment === $id && is_array($metadata)) {
                 $names = array_column($metadata['sizes'] ?? [], 'file');
                 if (isset($metadata['file'])) {
@@ -147,6 +147,10 @@ final class MediaFiles
                         throw new UnknownOutcome();
                     }
                     $file = $directory . '/' . $name;
+                    if ($file !== $path && !str_starts_with($name, pathinfo($path, PATHINFO_FILENAME) . '-')) {
+                        // A filter supplied an unrelated filename. Never adopt it on rollback.
+                        throw new UnknownOutcome();
+                    }
                     $this->files[$file] ??= self::identity($file);
                 }
             }
@@ -172,7 +176,7 @@ final class MediaFiles
     {
         foreach ($this->temps as $path => $identity) {
             if (self::same($path, $identity)) {
-                wp_delete_file_from_directory($path, dirname($path));
+                @unlink($path); // Delete only the inode we checked, without a path-rewriting filter.
             }
             clearstatcache(true, $path);
             if (!file_exists($path) && !is_link($path)) {
@@ -188,7 +192,9 @@ final class MediaFiles
         foreach ($this->files as $file => $identity) {
             $directory = dirname($file);
             if (self::same($directory, $this->directories[$directory], true) && self::same($file, $identity)) {
-                wp_delete_file_from_directory($file, $directory);
+                if (!@unlink($file)) {
+                    $ok = false;
+                }
             } else {
                 $ok = false;
             }

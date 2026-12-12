@@ -12,6 +12,7 @@ plugin="$stage/gydt-sample-results-importer"
 [ "$(sed -n '/^ \* Version: /p' "$plugin/gydt-sample-results-importer.php")" = ' * Version: 1.0.9-dev' ]
 for f in "$plugin/"*.php; do php -l "$f"; done
 node --check "$plugin/queue.js"
+node "$test_dir/check-queue.js" "$plugin/queue.js"
 python3 -B "$test_dir/make-production-fixtures.py" "$stage" "$plugin/substances-catalog.xml"
 php "$test_dir/check-production-package.php" "$plugin" "$stage"
 php "$test_dir/check-acf-contract.php" "$plugin"
