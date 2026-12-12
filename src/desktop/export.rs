@@ -9,7 +9,7 @@ use std::{
 use eframe::egui;
 use gydt_results_compiler::{
     ConflictSnapshot, Contact, ExportRequest, OpusSource, PreparedExport, Profile, Spectrum,
-    WriteError, WriteSuccess, prepare_profile_export_with_spectra,
+    WriteError, WriteSuccess, prepare_profile_export_with_media,
 };
 use jiff::{Timestamp, civil::Date};
 
@@ -273,7 +273,7 @@ fn prepare_at(
         .enumerate()
         .map(|(index, draft)| {
             draft
-                .to_sample()
+                .export_fields()
                 .map_err(|error| format!("Sample {} ({}). {error}", index + 1, draft.tab_label()))
         })
         .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -317,7 +317,7 @@ fn prepare_at(
         .filter(|_| spectra.iter().any(|s| matches!(s, Spectrum::Settings)))
         .map(|source| OpusSource::new(source, folder))
         .transpose()?;
-    let output = prepare_profile_export_with_spectra(
+    let output = prepare_profile_export_with_media(
         &mut samples,
         profile,
         ExportRequest {
@@ -328,6 +328,18 @@ fn prepare_at(
         },
         opus.as_ref(),
         &spectra,
+        &|index| {
+            drafts
+                .get(index)
+                .ok_or(gydt_results_compiler::ExportError::InvalidField {
+                    field: "selection",
+                    reason: "The photo selection changed. Review this batch.",
+                })?
+                .photo
+                .as_ref()
+                .map(super::model::PhotoCopy::prepare)
+                .transpose()
+        },
     )?;
     for (draft, sample) in drafts.iter_mut().zip(samples) {
         draft.code_word = sample.code_word;

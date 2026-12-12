@@ -504,6 +504,8 @@ fn split_title(title: &str) -> Option<(&str, u64)> {
     {
         return None;
     }
-    let value: u64 = serial.parse().ok()?;
+    // An all-digit legacy suffix wider than u64 still claims this prefix.
+    // Stop proposing numbers here rather than silently restarting at 001.
+    let value = serial.parse().unwrap_or(u64::MAX);
     (value > 0).then(|| (title.get(..=prefix.len()).unwrap_or_default(), value))
 }

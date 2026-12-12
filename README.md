@@ -63,7 +63,7 @@ Export folder/
 | `manifest.json` | Required. ZIP format version (`1`), the sample UUID, export timestamp in UTC, catalogue version, and a byte count and SHA-256 hash for each other file in the ZIP. |
 | `test_data.json` | Required. The structured result for one sample, including the submission and visit numbers, testing site, dates, substances, appearance, strip results, and code word. |
 | `<submission>.jpg` | Optional. The sample photo. The app accepts `.jpg` and `.jpeg` inputs and names the ZIP copy with the submission number and `.jpg`. |
-| `<submission>.0` | Included when OPUS export is enabled. The file must match the submission number exactly. The same bytes are also saved beside the ZIP. |
+| `<submission>.0` | New samples use the OPUS setting. Reopened ZIPs keep their archived spectrum by default. The file must match the submission number exactly. The same bytes are also saved beside the ZIP. |
 | `<first-submission>.eml` or `<first-submission>.txt` | Optional, always **outside** the ZIP. The email draft includes the recipient and plain-text and HTML versions; the text draft starts with `To:` and the phone number. A batch can produce one draft for a shared contact. A single-sample draft omits the “Sample 1” heading. |
 
 The archive is flat: all entries are at the root, and the total ZIP size is
@@ -117,6 +117,21 @@ for readability:
   omitted when blank or not applicable. The `city` field is omitted for the
   Vancouver default; an explicit non-default city fills the existing
   WordPress **City** field without changing the testing site.
+
+### Export checks in development
+
+A partly filled result row needs a substance. Select one or clear the row.
+Blank rows are ignored. The desktop prepares one photo at a time and accepts
+up to 100 MiB of ZIPs per selection, plus up to 32 MiB of separate OPUS files.
+Split larger selections before exporting. Individual file and image quality
+limits are unchanged.
+
+When reopening a ZIP that contains a spectrum, **Keep original** uses the
+verified bytes from that ZIP even if the source is unavailable. **Use OPUS
+folder** requires an exact readable match in the enabled folder. **Remove
+from ZIP** leaves any separate file in place. Review the photo and spectrum
+summary before overwriting. Restoring a different submission number requires
+a matching spectrum or explicit removal.
 
 ### OPUS spectra and the Windows camera
 

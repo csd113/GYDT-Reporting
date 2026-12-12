@@ -288,8 +288,14 @@ impl PhotoCopy {
         Ok(STANDARD.decode(self.data.as_bytes())?)
     }
 
-    pub(super) fn prepare(&self) -> Result<Photo> {
-        Ok(Photo::from_jpeg_bytes(&self.extension, self.bytes()?)?)
+    pub(super) fn prepare(&self) -> std::result::Result<Photo, gydt_results_compiler::ExportError> {
+        let bytes = self
+            .bytes()
+            .map_err(|_| gydt_results_compiler::ExportError::InvalidField {
+                field: "photo",
+                reason: "The saved JPEG is unreadable. Choose it again.",
+            })?;
+        Photo::from_jpeg_bytes(&self.extension, bytes)
     }
 }
 
@@ -455,7 +461,14 @@ impl Draft {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn to_sample(&self) -> Result<Sample> {
+        let mut sample = self.export_fields()?;
+        sample.photo = self.photo.as_ref().map(PhotoCopy::prepare).transpose()?;
+        Ok(sample)
+    }
+
+    pub(super) fn export_fields(&self) -> Result<Sample> {
         let [fentanyl, benzodiazepines, medetomidine, lysergamide] =
             self.strips.map(StripResult::from);
         Ok(Sample {
@@ -506,7 +519,7 @@ impl Draft {
             },
             code_word: self.code_word.clone(),
             notes: optional_text(&self.notes),
-            photo: self.photo.as_ref().map(PhotoCopy::prepare).transpose()?,
+            photo: None,
         })
     }
 }

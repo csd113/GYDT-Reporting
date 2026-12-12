@@ -1069,23 +1069,12 @@ impl App {
             self.dialog = Some(Dialog::Repeat(selection, repeats));
             return;
         }
-        let needs_source = drafts.iter().any(|draft| {
-            draft
-                .spectrum
-                .as_ref()
-                .is_none_or(|s| s.choice == model::SpectrumChoice::Replace)
-        });
-        let opus_folder = if self.book.settings.attach_opus && needs_source {
-            let Some(source) = self.book.settings.opus_folder.clone() else {
-                self.notice(
-                    "Choose an OPUS folder",
-                    "Choose the OPUS spectrum folder in Settings, or turn off OPUS attachment.",
-                );
+        let opus_folder = match self.export_opus_folder(&drafts, &folder) {
+            Ok(folder) => folder,
+            Err(error) => {
+                self.notice("Check the OPUS folder", error);
                 return;
-            };
-            Some(source)
-        } else {
-            None
+            }
         };
         let Some(job) = self.export_job(selection) else {
             self.notice(
@@ -1110,6 +1099,47 @@ impl App {
             self.notice("Can't prepare export", error.to_string());
         } else {
             self.completion = None;
+        }
+    }
+
+    fn export_opus_folder(
+        &self,
+        drafts: &[Draft],
+        folder: &Path,
+    ) -> std::result::Result<Option<PathBuf>, &'static str> {
+        let needs_source = drafts.iter().any(|draft| {
+            draft
+                .spectrum
+                .as_ref()
+                .is_none_or(|s| s.choice == model::SpectrumChoice::Replace)
+        });
+        if drafts.iter().any(|draft| {
+            draft
+                .spectrum
+                .as_ref()
+                .is_some_and(|s| s.choice == model::SpectrumChoice::Keep)
+        }) && self
+            .book
+            .settings
+            .opus_folder
+            .as_ref()
+            .is_some_and(|source| {
+                source == folder || same_file::is_same_file(source, folder).unwrap_or(false)
+            })
+        {
+            return Err(
+                "Choose a separate export folder. The archived OPUS copy would be written to the configured source folder.",
+            );
+        }
+        if self.book.settings.attach_opus && needs_source {
+            self.book
+                .settings
+                .opus_folder
+                .clone()
+                .map(Some)
+                .ok_or("Choose the OPUS spectrum folder in Settings, or turn off OPUS attachment.")
+        } else {
+            Ok(None)
         }
     }
 

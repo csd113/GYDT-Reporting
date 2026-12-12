@@ -17,6 +17,18 @@ use crate::{
 const MAX_MANIFEST: usize = 8 * 1024;
 const MAX_DATA: usize = 64 * 1024;
 const MAX_ZIP: usize = 5 * 1024 * 1024;
+// One full WordPress selection of maximum-sized ZIPs. Smaller ZIPs may
+// share this budget across larger selections. Sibling OPUS has its own cap.
+const MAX_BATCH_ZIPS: usize = 20 * MAX_ZIP;
+
+fn remaining_zip_budget(available: usize, size: usize) -> Result<usize, ExportError> {
+    available.checked_sub(size).ok_or_else(|| {
+        invalid(
+            "selection",
+            "The ZIPs total more than 100 MiB. Export fewer samples together.",
+        )
+    })
+}
 const COLOURS: &[&str] = &[
     "Black",
     "Blue",
@@ -206,8 +218,7 @@ pub fn prepare_export(
         &templates,
         fixture_site,
         request,
-        None,
-        &[],
+        BatchMedia::default(),
     )
 }
 
@@ -232,7 +243,7 @@ pub fn prepare_profile_export_with_opus(
     request: ExportRequest<'_>,
     opus: Option<&OpusSource>,
 ) -> Result<PreparedExport, ExportError> {
-    prepare_profile_export_with_spectra(samples, profile, request, opus, &[])
+    prepare_profile_export_with_media(samples, profile, request, opus, &[], &|_| Ok(None))
 }
 
 /// Per-sample instruction for re-exporting an archive with a verified spectrum.
@@ -243,15 +254,67 @@ pub enum Spectrum<'a> {
     Omit,
 }
 
+type LoadPhoto<'a> = dyn Fn(usize) -> Result<Option<crate::Photo>, ExportError> + 'a;
+
+#[derive(Default, Clone, Copy)]
+struct BatchMedia<'a> {
+    opus: Option<&'a OpusSource>,
+    spectra: &'a [Spectrum<'a>],
+    load_photo: Option<&'a LoadPhoto<'a>>,
+}
+
+impl BatchMedia<'_> {
+    fn spectrum(
+        &self,
+        index: usize,
+        payload: &Payload<'_>,
+        opus_size: &mut usize,
+    ) -> Result<Option<(String, Vec<u8>)>, ExportError> {
+        let spectrum = snapshot(
+            self.spectra
+                .get(index)
+                .copied()
+                .unwrap_or(Spectrum::Settings),
+            &payload.submission_number,
+            self.opus,
+        )?;
+        if let Some((_, bytes)) = &spectrum {
+            *opus_size += bytes.len();
+            if *opus_size > MAX_BATCH_OPUS_BYTES {
+                return Err(ExportError::Opus("The selected OPUS files total more than 32 MiB. Export fewer samples at a time.".into()));
+            }
+        }
+        Ok(spectrum)
+    }
+
+    fn photo(&self, index: usize, sample: &Sample) -> Result<Option<crate::Photo>, ExportError> {
+        // Materialize only this draft's photo, then release its decoded
+        // source before advancing. Library callers can supply a Photo directly.
+        let photo = if let Some(load) = self.load_photo {
+            load(index).map_err(|error| ExportError::Sample {
+                number: index + 1,
+                error: Box::new(error),
+            })?
+        } else {
+            None
+        };
+        if photo.is_some() && sample.photo.is_some() {
+            return Err(invalid("photo", "Choose only one photo per sample."));
+        }
+        Ok(photo)
+    }
+}
+
 /// Use the same validated package and publication path for mixed archive/intake batches.
 /// # Errors
 /// Returns an error if a snapshot does not belong to the current submission or cannot be packaged.
-pub fn prepare_profile_export_with_spectra(
+pub fn prepare_profile_export_with_media(
     samples: &mut [Sample],
     profile: &Profile,
     request: ExportRequest<'_>,
     opus: Option<&OpusSource>,
     spectra: &[Spectrum<'_>],
+    load_photo: &LoadPhoto<'_>,
 ) -> Result<PreparedExport, ExportError> {
     if !spectra.is_empty() && spectra.len() != samples.len() {
         return Err(ExportError::Opus(
@@ -264,8 +327,11 @@ pub fn prepare_profile_export_with_spectra(
         &profile.templates,
         |site| profile.site(site).token(),
         request,
-        opus,
-        spectra,
+        BatchMedia {
+            opus,
+            spectra,
+            load_photo: Some(load_photo),
+        },
     )
 }
 
@@ -302,8 +368,7 @@ fn prepare<'a>(
     templates: &draft::Templates,
     site_token: impl Fn(CollectionSite) -> &'a str,
     request: ExportRequest<'_>,
-    opus: Option<&OpusSource>,
-    spectra: &[Spectrum<'_>],
+    media: BatchMedia<'_>,
 ) -> Result<PreparedExport, ExportError> {
     let contact = draft::validate_contact(request.contact)?;
     if !matches!(contact, Contact::WordPressOnly)
@@ -345,6 +410,7 @@ fn prepare<'a>(
     let mut names = HashSet::new();
     let mut outputs = Vec::new();
     let mut opus_size = 0;
+    let mut zip_budget = MAX_BATCH_ZIPS;
     let visit_key = |sample: &Sample| (sample.site, sample.analysis_date, sample.visit);
     let mut visit_codes = HashMap::<_, HashSet<_>>::new();
     for (sample, payload) in samples.iter().zip(&payloads) {
@@ -365,19 +431,11 @@ fn prepare<'a>(
             let reserved = visit_codes.entry(visit_key(sample)).or_default();
             payload.client = reserve_code(reserved, random_code_start()?)?;
         }
-        let spectrum = snapshot(
-            spectra.get(index).copied().unwrap_or(Spectrum::Settings),
-            &payload.submission_number,
-            opus,
-        )?;
-        if let Some((_, bytes)) = &spectrum {
-            opus_size += bytes.len();
-            if opus_size > MAX_BATCH_OPUS_BYTES {
-                return Err(ExportError::Opus("The selected OPUS files total more than 32 MiB. Export fewer samples at a time.".into()));
-            }
-        }
+        let spectrum = media.spectrum(index, payload, &mut opus_size)?;
+        let photo = media.photo(index, sample)?;
         let bytes = package(
-            sample,
+            sample.id,
+            photo.as_ref().or(sample.photo.as_ref()),
             payload,
             &stem,
             &exported_at,
@@ -386,6 +444,7 @@ fn prepare<'a>(
                 .as_ref()
                 .map(|(name, bytes)| (name.as_str(), bytes.as_slice())),
         )?;
+        zip_budget = remaining_zip_budget(zip_budget, bytes.len())?;
         outputs.push(Artifact { name, bytes });
         if let Some((name, bytes)) = spectrum {
             // The exact spectrum stem is the same as the unique ZIP stem.
@@ -404,7 +463,7 @@ fn prepare<'a>(
     Ok(PreparedExport {
         outputs,
         history,
-        opus_source: opus.map(|source| Arc::clone(&source.identity)),
+        opus_source: media.opus.map(|source| Arc::clone(&source.identity)),
     })
 }
 
@@ -774,7 +833,8 @@ fn collect_history(
 }
 
 fn package(
-    sample: &Sample,
+    sample_id: Uuid,
+    photo: Option<&crate::Photo>,
     payload: &Payload<'_>,
     stem: &str,
     exported_at: &str,
@@ -790,11 +850,7 @@ fn package(
     }
     let mut members = BTreeMap::from([("test_data.json", data.as_slice())]);
     let photo_name = format!("{stem}.jpg");
-    let photo_copy = sample
-        .photo
-        .as_ref()
-        .map(crate::Photo::for_import)
-        .transpose()?;
+    let photo_copy = photo.map(crate::Photo::for_import).transpose()?;
     if let Some(bytes) = photo_copy.as_deref() {
         members.insert(photo_name.as_str(), bytes);
     }
@@ -815,7 +871,7 @@ fn package(
         .collect();
     let manifest = serde_json::to_vec(&Manifest {
         format_version: 1,
-        sample_id: sample.id.to_string(),
+        sample_id: sample_id.to_string(),
         exported_at,
         catalogue_version,
         files,
@@ -823,7 +879,13 @@ fn package(
     if manifest.len() > MAX_MANIFEST {
         return Err(invalid("manifest", "The ZIP manifest exceeds 8 KiB."));
     }
-    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    // Stored members need no compression buffer. Reserve once, including
+    // central/local headers, to avoid doubling a multi-megabyte allocation.
+    let capacity = manifest.len() + members.values().map(|bytes| bytes.len()).sum::<usize>() + 2048;
+    if capacity > MAX_ZIP + 2048 {
+        return Err(invalid("ZIP", "The WordPress package exceeds 5 MiB."));
+    }
+    let mut zip = ZipWriter::new(Cursor::new(Vec::with_capacity(capacity)));
     // Match the Unix regular-file mode with an explicit creator platform on every host.
     let options = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Stored)
@@ -839,7 +901,18 @@ fn package(
     if bytes.len() > MAX_ZIP {
         return Err(invalid("ZIP", "The WordPress package exceeds 5 MiB."));
     }
-    Ok(bytes)
+    Ok(bytes.into_boxed_slice().into_vec())
+}
+
+#[test]
+fn combined_zip_budget_accepts_a_full_queue_before_rejecting_overflow() -> Result<(), ExportError> {
+    let mut remaining = MAX_BATCH_ZIPS;
+    for _ in 0..20 {
+        remaining = remaining_zip_budget(remaining, MAX_ZIP)?;
+    }
+    assert_eq!(remaining, 0);
+    assert!(remaining_zip_budget(remaining, 1).is_err());
+    Ok(())
 }
 
 #[cfg(test)]

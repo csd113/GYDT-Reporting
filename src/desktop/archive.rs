@@ -45,7 +45,7 @@ pub(super) fn read_file(path: &Path, max: u64, description: &str) -> Result<Vec<
 }
 
 pub(super) fn reopen(path: &Path, profile: &Profile) -> Result<Draft> {
-    let (members, id, manifest) = validated_members(path)?;
+    let (mut members, id, manifest) = validated_members(path)?;
     if manifest.catalogue_version != profile.catalogue().version() {
         return Err("This ZIP uses a different substance catalogue.".into());
     }
@@ -57,15 +57,17 @@ pub(super) fn reopen(path: &Path, profile: &Profile) -> Result<Draft> {
         return Err("The OPUS filename doesn't match the submission number.".into());
     }
     let photo = members
-        .iter()
-        .find(|(name, _)| photo_ext(name).is_some())
-        .map(|(name, bytes)| {
-            let extension = photo_ext(name).ok_or("The package photo must be a JPEG.")?;
-            if name != &format!("{stem}.{extension}") {
+        .keys()
+        .find(|name| photo_ext(name).is_some())
+        .cloned()
+        .map(|name| {
+            let extension = photo_ext(&name).ok_or("The package photo must be a JPEG.")?;
+            if name != format!("{stem}.{extension}") {
                 return Err("The sample photo name doesn't match the submission number.".into());
             }
-            let photo = PhotoCopy::new(name, extension, bytes);
-            photo.prepare()?;
+            let bytes = members.remove(&name).ok_or("Missing photo member.")?;
+            let validated = gydt_results_compiler::Photo::from_jpeg_bytes(extension, bytes)?;
+            let photo = PhotoCopy::new(&name, extension, &validated.into_jpeg_bytes());
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>(photo)
         })
         .transpose()?;
@@ -103,6 +105,8 @@ fn validated_members(path: &Path) -> Result<(Members, Uuid, Manifest)> {
         .map_err(|_| invalid("This file is an invalid or unsupported sample ZIP."))?;
     validate_archive(&mut archive, &bytes)?;
     let members = read_members(&mut archive)?;
+    drop(archive);
+    drop(bytes);
     let manifest: Manifest = serde_json::from_slice(member(&members, MANIFEST)?)?;
     let id = manifest.validate(&members)?;
     Ok((members, id, manifest))

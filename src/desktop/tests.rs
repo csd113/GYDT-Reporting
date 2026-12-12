@@ -411,6 +411,8 @@ fn shared_prefix_scans_only_primary_sample_filenames_and_survives_a_missing_fold
         Some("3-901-2026-11-22-008")
     );
     assert!(sequence.next("3-901-2026-11-23-", &book, &[], []).is_none());
+    sequence.observe_published("3-901-2026-11-22-18446744073709551616");
+    assert!(sequence.next(&east, &book, &[], []).is_none());
     Ok(())
 }
 
