@@ -135,8 +135,14 @@ final class MediaFiles
     // by core's metadata updates inside our newly reserved directory.
     public function derivatives(int $id, string $path): void
     {
-        $directory = dirname($path);
-        $track = function ($metadata, int $attachment) use ($id, $directory, $path) {
+        // Core computes relative attachment metadata from its configured upload
+        // path. Keep that spelling for core and canonicalize only ownership checks.
+        $original = realpath($path);
+        if (!$original || is_link($path) || !$this->owns($original)) {
+            throw new UnknownOutcome();
+        }
+        $directory = dirname($original);
+        $track = function ($metadata, int $attachment) use ($id, $directory, $original) {
             if ($attachment === $id && is_array($metadata)) {
                 $names = array_column($metadata['sizes'] ?? [], 'file');
                 if (isset($metadata['file'])) {
@@ -147,7 +153,7 @@ final class MediaFiles
                         throw new UnknownOutcome();
                     }
                     $file = $directory . '/' . $name;
-                    if ($file !== $path && !str_starts_with($name, pathinfo($path, PATHINFO_FILENAME) . '-')) {
+                    if ($file !== $original && !str_starts_with($name, pathinfo($original, PATHINFO_FILENAME) . '-')) {
                         // A filter supplied an unrelated filename. Never adopt it on rollback.
                         throw new UnknownOutcome();
                     }

@@ -1,0 +1,466 @@
+diff --git a/contract.php b/contract.php
+index 6677d50..42926dc 100644
+--- a/contract.php
++++ b/contract.php
+@@ -111,5 +111,10 @@ final class Package
+         }
+
++        // All members are verified. Release the upload handle and raw JSON
++        // before allocating the JPEG decoder's pixel buffer.
++        $archiveHash = $zip->fingerprint();
++        unset($zip);
+         $payload = self::json($content['test_data.json']);
++        unset($content['test_data.json']);
+         $data = self::validatePayload($payload);
+         $photo = null;
+@@ -146,5 +151,5 @@ final class Package
+             $data,
+             hash('sha256', self::canonical((object) $fingerprint)),
+-            $zip->fingerprint(),
++            $archiveHash,
+             $photo,
+             $spectrum,
+diff --git a/gydt-sample-results-importer.php b/gydt-sample-results-importer.php
+index 3deea5f..22477e0 100644
+--- a/gydt-sample-results-importer.php
++++ b/gydt-sample-results-importer.php
+@@ -180,5 +180,5 @@ function renderPage(): void
+     <div class="wrap">
+         <h1>Import Sample Results</h1>
+-        <p>Importer 1.0.9-dev · Maximum ZIP size <?php echo esc_html(size_format(zipLimit(), 2)); ?>.
++        <p>Importer <?php echo esc_html(get_file_data(__FILE__, ['Version' => 'Version'])['Version']); ?> · Maximum ZIP size <?php echo esc_html(size_format(zipLimit(), 2)); ?>.
+             Each photo and spectrum must fit within 4 MiB. The full request, including form fields,
+             must fit the server POST limit of <?php echo esc_html(ini_get('post_max_size') ?: 'unlimited'); ?>.
+@@ -188,7 +188,9 @@ function renderPage(): void
+             <p>Use WordPress 6.2+, 64-bit PHP 8.1+, mysqli, InnoDB, advisory locks, no external object cache,
+             the Vancouver timezone and matching Test Results ACF fields. MySQL 8 requires readable transaction
+-            instrumentation. MariaDB uses its session transaction state.</p>
+-            <p><?php echo esc_html(sprintf('PHP %s (%d-bit) · GD JPEG %s · SimpleXML %s · ACF %s · External object cache %s · Timezone %s',
+-                PHP_VERSION, PHP_INT_SIZE * 8, function_exists('imagetypes') && (imagetypes() & IMG_JPG) ? 'yes' : 'no',
++            instrumentation. MariaDB uses its session transaction state. Check temporary and upload directory
++            permissions, disk space, PHP and proxy timeouts, and JPEG decoding memory for large images.</p>
++            <p><?php echo esc_html(sprintf('WordPress %s · PHP %s (%d-bit) · Memory limit %s · PHP execution limit %s s (0 means unlimited) · zlib %s · GD JPEG %s · SimpleXML %s · ACF %s · External object cache %s · Timezone %s',
++                get_bloginfo('version'), PHP_VERSION, PHP_INT_SIZE * 8, ini_get('memory_limit'), ini_get('max_execution_time'),
++                function_exists('inflate_init') ? 'yes' : 'no', function_exists('imagetypes') && (imagetypes() & IMG_JPG) ? 'yes' : 'no',
+                 function_exists('simplexml_load_file') ? 'yes' : 'no', function_exists('update_field') ? 'yes' : 'no',
+                 wp_using_ext_object_cache() ? 'on' : 'off', wp_timezone_string())); ?></p>
+@@ -212,7 +214,9 @@ function renderPage(): void
+             <h2 id="gydt-history-heading">Today’s uploads</h2>
+             <p id="gydt-history-total"></p>
+-            <p class="description">Shows successful imports for today in Vancouver. Hiding an upload only changes your list.</p>
++            <p class="description">Shows successful imports for today in Vancouver. Hiding an upload only changes your list. Clear list hides all pages for today.</p>
+             <p class="gydt-history-controls">
+                 <button type="button" class="button" id="gydt-history-refresh">Refresh status</button>
++                <button type="button" class="button" id="gydt-history-first" hidden>First page</button>
++                <button type="button" class="button" id="gydt-history-next" hidden>Next page</button>
+                 <button type="button" class="button" id="gydt-history-clear" disabled>Clear list</button>
+             </p>
+diff --git a/import-history.php b/import-history.php
+index c1c1eb7..c218d91 100644
+--- a/import-history.php
++++ b/import-history.php
+@@ -99,9 +99,9 @@ final class ImportHistory
+     }
+
+-    private static function visibleResult(?WP_Post $post, bool $shared = false): ?array
++    private static function visibleResult(?WP_Post $post, bool $shared = false, bool $verifiedByQuery = false): ?array
+     {
+         if (!$post || $post->post_type !== 'results'
+             || in_array($post->post_status, ['auto-draft', 'inherit', 'trash', 'archive', 'archived'], true)
+-            || (!$shared && !current_user_can('read_post', $post->ID)) || !Import::verifiedCompletion($post->ID)) {
++            || (!$shared && !current_user_can('read_post', $post->ID)) || (!$verifiedByQuery && !Import::verifiedCompletion($post->ID))) {
+             return null;
+         }
+@@ -127,11 +127,29 @@ final class ImportHistory
+             return [];
+         }
+-        $rows = [];
++        global $wpdb;
++        $ids = [];
+         foreach ($receipts as $rawId => $key) {
+             $id = positiveInteger((string) $rawId);
+             if ($id && verifiedNonce($key, self::ACTION . ':' . $id)) {
+-                if ($row = self::visibleResult(get_post($id))) {
+-                    $rows[] = $row;
+-                }
++                $ids[] = $id;
++            }
++        }
++        if (!$ids) {
++            return [];
++        }
++        $placeholders = implode(',', array_fill(0, count($ids), '%d'));
++        $verified = Import::completionCondition();
++        $ids = $wpdb->get_col($wpdb->prepare(
++            "SELECT p.ID FROM $wpdb->posts p WHERE p.post_type='results' AND p.ID IN ($placeholders) AND $verified",
++            ...$ids
++        ));
++        if ($wpdb->last_error !== '') {
++            throw new Rejection('Couldn’t verify upload receipts. Use Refresh status to try again.');
++        }
++        _prime_post_caches($ids, false, false);
++        $rows = [];
++        foreach ($ids as $id) {
++            if ($row = self::visibleResult(get_post((int) $id), false, true)) {
++                $rows[] = $row;
+             }
+         }
+@@ -181,4 +199,5 @@ final class ImportHistory
+                     THEN CASE WHEN $dayOfMonth <= DAY(LAST_DAY($yearMonth)) THEN $tail ELSE '' END
+                     ELSE '' END";
++        $from .= " AND p.post_status NOT IN ('auto-draft','inherit','trash','archive','archived')";
+         if ($before) {
+             $anchor = $wpdb->get_row($wpdb->prepare(
+@@ -208,8 +227,10 @@ final class ImportHistory
+         }
+         $page = array_slice($rows, 0, self::PAGE_SIZE);
++        // The page query already proves unique sample, fingerprint and completion.
++        _prime_post_caches(array_column($page, 'ID'), false, true);
+         $visible = [];
+         foreach ($page as $item) {
+             $id = (int) $item->ID;
+-            if (self::markedDay($id) === $day && ($row = self::visibleResult(get_post($id), true))) {
++            if (self::markedDay($id) === $day && ($row = self::visibleResult(get_post($id), true, true))) {
+                 $visible[] = $row;
+             }
+diff --git a/import.php b/import.php
+index 637afad..b2adeca 100644
+--- a/import.php
++++ b/import.php
+@@ -478,5 +478,5 @@ final class Import
+             }
+             if (($file['type'] ?? null) !== 'image/jpeg'
+-                || realpath($file['file'] ?? '') !== $uploadPath || empty($file['url'])) {
++                || realpath($file['file'] ?? '') !== $uploadPath || is_link($file['file']) || empty($file['url'])) {
+                 throw new Rejection('WordPress couldn’t upload the sample JPG. No draft was saved.');
+             }
+@@ -493,5 +493,5 @@ final class Import
+             $attachment = $id;
+             $inserted[] = $id;
+-            $media->derivatives($id, $uploadPath);
++            $media->derivatives($id, $file['file']);
+             if (!set_post_thumbnail($postId, $id)) {
+                 throw new Rejection('WordPress couldn’t set the Featured Image. No draft was saved.');
+@@ -686,6 +686,6 @@ final class Import
+                 JOIN $wpdb->postmeta c ON c.post_id=uid.post_id AND c.meta_key=%s
+                 WHERE uid.post_id=p.ID AND uid.meta_key=%s
+-                  AND LOWER(uid.meta_value)=BINARY uid.meta_value AND uid.meta_value REGEXP %s
+-                  AND LOWER(f.meta_value)=BINARY f.meta_value AND f.meta_value REGEXP '^[0-9a-f]{64}$'
++                  AND LENGTH(uid.meta_value)=36 AND LOWER(uid.meta_value)=BINARY uid.meta_value AND uid.meta_value REGEXP %s
++                  AND LENGTH(f.meta_value)=64 AND LOWER(f.meta_value)=BINARY f.meta_value AND f.meta_value REGEXP '^[0-9a-f]{64}$'
+                   AND BINARY c.meta_value=BINARY CONCAT('1:',f.meta_value)
+                   AND NOT EXISTS (
+@@ -746,6 +746,13 @@ final class Import
+         $path = wp_get_original_image_path($photo, true);
+         $display = get_attached_file($photo, true);
+-        return is_string($path) && is_string($display) && !is_link($path) && !is_link($display)
+-            && is_file($display) && is_readable($display) && is_file($path) && is_readable($path)
++        $metadata = wp_get_attachment_metadata($photo, true);
++        if (!is_string($path) || !is_string($display) || is_link($path) || is_link($display)
++            || !is_file($display) || !is_readable($display) || !is_file($path) || !is_readable($path)
++            || !is_array($metadata) || self::metaValues($photo, '_wp_attached_file') !== [$metadata['file'] ?? null]) {
++            return false;
++        }
++        $image = @getimagesize($display);
++        return $image && $image[2] === IMAGETYPE_JPEG && $image[0] === (int) ($metadata['width'] ?? 0)
++            && $image[1] === (int) ($metadata['height'] ?? 0)
+             && filesize($path) === strlen($bytes) && hash_file('sha256', $path) === hash('sha256', $bytes);
+     }
+@@ -856,27 +863,42 @@ final class Import
+     {
+         global $wpdb;
+-        $rows = $wpdb->get_results($wpdb->prepare(
+-            "SELECT p.ID, p.post_title, s.meta_value AS scope, a.meta_value AS analysis_date
+-             FROM $wpdb->posts p
+-             INNER JOIN $wpdb->postmeta s ON s.post_id = p.ID AND s.meta_key = %s
+-             LEFT JOIN $wpdb->postmeta a ON a.post_id = p.ID AND a.meta_key = %s
+-             WHERE p.post_type = 'results' AND p.ID <> %d AND NOT EXISTS (
+-                 SELECT 1 FROM $wpdb->postmeta c WHERE c.post_id = p.ID AND c.meta_key = %s
+-             )",
+-            self::SCOPE, self::ANALYSIS_DATE, $except, self::CUSTOM_TITLE
+-        ));
+-        self::checkQuery();
+         $claims = [];
+-        foreach ($rows as $row) {
+-            if (self::standardTitle($row->post_title) && $row->scope === self::scope(['submission_number' => $row->post_title])) {
+-                continue;
+-            }
+-            if (!Package::validDate($row->analysis_date)) {
+-                throw new UnknownOutcome();
+-            }
+-            if (self::matchesLegacyScope($title, $sites, $row->analysis_date, $row->scope)) {
+-                $claims[] = (int) $row->ID;
++        $after = 0;
++        do {
++            $rows = $wpdb->get_results($wpdb->prepare(
++                "SELECT p.ID, p.post_title, s.meta_value AS scope, a.meta_value AS analysis_date
++                 FROM $wpdb->posts p
++                 INNER JOIN $wpdb->postmeta s ON s.post_id = p.ID AND s.meta_key = %s
++                 LEFT JOIN $wpdb->postmeta a ON a.post_id = p.ID AND a.meta_key = %s
++                 WHERE p.post_type = 'results' AND p.ID <> %d AND p.ID > %d AND NOT EXISTS (
++                     SELECT 1 FROM $wpdb->postmeta c WHERE c.post_id = p.ID AND c.meta_key = %s
++                 ) ORDER BY p.ID LIMIT 101",
++                self::SCOPE, self::ANALYSIS_DATE, $except, $after, self::CUSTOM_TITLE
++            ));
++            self::checkQuery();
++            $more = count($rows) === 101;
++            foreach ($rows as $index => $row) {
++                // Never skip a duplicate scope or date split across a page boundary.
++                if ((int) $row->ID <= $after) {
++                    throw new UnknownOutcome();
++                }
++                if ($index === 100) {
++                    break;
++                }
++                $after = (int) $row->ID;
++                if (self::standardTitle($row->post_title) && $row->scope === self::scope(['submission_number' => $row->post_title])) {
++                    continue;
++                }
++                if (!Package::validDate($row->analysis_date)) {
++                    throw new UnknownOutcome();
++                }
++                if (self::matchesLegacyScope($title, $sites, $row->analysis_date, $row->scope)) {
++                    $claims[] = (int) $row->ID;
++                    if (count($claims) === 2) {
++                        return $claims; // Multiple owners are already ambiguous.
++                    }
++                }
+             }
+-        }
++        } while ($more);
+         return $claims;
+     }
+diff --git a/queue.js b/queue.js
+index c4f0b4d..e53ec28 100644
+--- a/queue.js
++++ b/queue.js
+@@ -13,4 +13,6 @@
+     const historyMessage = historyPanel.querySelector('#gydt-history-message');
+     const refreshHistory = historyPanel.querySelector('#gydt-history-refresh');
++    const firstHistory = historyPanel.querySelector('#gydt-history-first');
++    const nextHistory = historyPanel.querySelector('#gydt-history-next');
+     const clearHistory = historyPanel.querySelector('#gydt-history-clear');
+     const nonce = form.elements._wpnonce.value;
+@@ -26,4 +28,6 @@
+     let historyDay = '';
+     let historyCoverage = null;
++    let historyBefore = 0;
++    let nextBefore = 0;
+     let historyRowsKey = '';
+     let historyBusy = false;
+@@ -204,4 +208,7 @@
+     function updateHistoryControls() {
+         refreshHistory.disabled = historyBusy;
++        firstHistory.hidden = !historyBefore;
++        nextHistory.hidden = !nextBefore;
++        firstHistory.disabled = nextHistory.disabled = historyBusy;
+         clearHistory.disabled = historyBusy || !historyDay || (!historyCoverage && completed.size === 0);
+         for (const button of document.querySelectorAll('.gydt-hide-upload')) {
+@@ -219,8 +226,9 @@
+             historyList.replaceChildren(...data.rows.map(makeHistoryRow));
+         }
+-        historyMessage.textContent = data.rows.length ? '' : 'No uploads today.';
++        historyMessage.textContent = data.rows.length ? '' : 'No visible uploads on this page.';
+         clearTimeout(midnightTimer);
+         midnightTimer = setTimeout(() => {
+             historyDay = '';
++            historyBefore = nextBefore = 0;
+             historyTotal.textContent = '';
+             historyCoverage = null;
+@@ -266,5 +274,5 @@
+     }
+
+-    async function syncHistory({operation = 'list', id = 0, day = historyDay, hide = [], clearKey = ''} = {}) {
++    async function syncHistory({operation = 'list', id = 0, day = historyDay, hide = [], clearKey = '', before = 0} = {}) {
+         if (historyBusy) {
+             historyRefreshPending ||= operation === 'list';
+@@ -276,5 +284,5 @@
+         const receipts = Object.fromEntries(sent.map(entry => [entry.result.id, entry.result.key]));
+         const body = new FormData();
+-        for (const [key, value] of Object.entries({_wpnonce: historyPanel.dataset.nonce, operation, id, day, clear_key: clearKey,
++        for (const [key, value] of Object.entries({_wpnonce: historyPanel.dataset.nonce, operation, id, day, before, clear_key: clearKey,
+             receipts: JSON.stringify(receipts)})) {
+             body.set(key, value);
+@@ -284,27 +292,7 @@
+         try {
+             const data = await readHistory(body, controller.signal);
+-            let next = data.next_before;
+-            const visited = new Set();
+-            const listed = new Set(data.rows.map(row => row.id));
+-            while (next && !visited.has(next)) {
+-                visited.add(next);
+-                const more = new FormData();
+-                for (const [key, value] of Object.entries({_wpnonce: historyPanel.dataset.nonce, operation: 'list', day: data.day, before: next})) {
+-                    more.set(key, value);
+-                }
+-                const page = await readHistory(more, controller.signal);
+-                if (page.day !== data.day) {
+-                    historyRefreshPending = true;
+-                    return;
+-                }
+-                data.clear ??= page.clear;
+-                for (const row of page.rows) {
+-                    if (!listed.has(row.id)) {
+-                        listed.add(row.id);
+-                        data.rows.push(row);
+-                    }
+-                }
+-                next = page.next_before;
+-            }
++            // Show one bounded page. Only an explicit Next page follows a cursor.
++            historyBefore = data.day === day ? before : 0;
++            nextBefore = data.next_before === historyBefore ? 0 : data.next_before;
+             const queue = new Map(data.queue.map(result => [result.id, result]));
+             for (const entry of sent.filter(entry => completed.has(entry))) {
+@@ -336,14 +324,16 @@
+
+     function queueHistoryRefresh() {
+-        if (document.hidden || refreshTimer) {
++        if (document.hidden || refreshTimer || historyBefore) {
+             return;
+         }
+         refreshTimer = setTimeout(() => {
+             refreshTimer = 0;
+-            void syncHistory();
++            if (!historyBefore) void syncHistory();
+         }, 200);
+     }
+
+-    refreshHistory.addEventListener('click', () => void syncHistory());
++    firstHistory.addEventListener('click', () => void syncHistory());
++    nextHistory.addEventListener('click', () => void syncHistory({before: nextBefore}));
++    refreshHistory.addEventListener('click', () => void syncHistory({before: historyBefore}));
+     clearHistory.addEventListener('click', () => {
+         const snapshot = [...completed];
+@@ -606,4 +596,5 @@
+         batch = null;
+         updateInputs();
++        if (completed.size) queueHistoryRefresh();
+     }
+
+@@ -629,5 +620,4 @@
+             renderCompleted(entry, entry.result);
+             updateHistoryControls();
+-            queueHistoryRefresh();
+         }
+     }
+diff --git a/spectrum.php b/spectrum.php
+index 4c70be4..533920e 100644
+--- a/spectrum.php
++++ b/spectrum.php
+@@ -175,5 +175,7 @@ final class Spectrum
+         return $attachment && $attachment->post_type === 'attachment' && $attachment->post_status === 'inherit'
+             && (int) $attachment->post_parent === $id && $attachment->post_mime_type === self::MIME
+-            && is_string($path) && !is_link($path) && is_file($path) && is_readable($path) && in_array(wp_basename($path), [$package->spectrumName, MediaFiles::name($package, true)], true)
++            && count(get_post_meta($attachmentId, '_wp_attached_file', false)) === 1
++            && is_string($path) && !is_link($path) && is_file($path) && is_readable($path)
++            && (wp_basename($path) === $package->spectrumName || wp_basename($path) === MediaFiles::name($package, true))
+             && ($files === null || ($real = realpath($path)) && $files->owns($real))
+             && filesize($path) === strlen($package->spectrum)
+diff --git a/submission-lock.php b/submission-lock.php
+index 2bee2a1..f3c4343 100644
+--- a/submission-lock.php
++++ b/submission-lock.php
+@@ -13,4 +13,5 @@ final class SubmissionLock
+     private static bool $busy = false;
+     private static string $problem = '';
++    private static ?\WeakMap $versions = null;
+
+     public static function busy(): bool
+@@ -65,5 +66,8 @@ final class SubmissionLock
+     private static function state(\mysqli $connection): ?string
+     {
+-        $version = self::linkValue($connection, 'SELECT VERSION()');
++        // Cache only the server dialect per handle. Lock, instrumentation and
++        // transaction state remain fresh reads across every write hook.
++        self::$versions ??= new \WeakMap();
++        $version = self::$versions[$connection] ??= self::linkValue($connection, 'SELECT VERSION()');
+         if ($version !== null && stripos($version, 'MariaDB') !== false) {
+             return self::linkValue($connection, 'SELECT IF(@@autocommit, @@in_transaction, 2)');
+diff --git a/zip.php b/zip.php
+index d8a09c3..93c7daa 100644
+--- a/zip.php
++++ b/zip.php
+@@ -11,4 +11,6 @@ final class Archive
+
+     private string $bytes;
++    private string $fingerprint;
++    private $stream;
+     private array $members = [];
+
+@@ -22,5 +24,6 @@ final class Archive
+         }
+         $limit = min($limit, self::MAX_ZIP);
+-        $bytes = @file_get_contents($path, false, null, 0, $limit + 1);
++        $this->stream = @fopen($path, 'rb');
++        $bytes = $this->stream ? stream_get_contents($this->stream, $limit + 1) : false;
+         if ($bytes === false || strlen($bytes) < 22 || strlen($bytes) > $limit) {
+             throw new Rejection('Choose a supported sample ZIP within the upload limit.');
+@@ -28,4 +31,22 @@ final class Archive
+         $this->bytes = $bytes;
+         $this->index();
++        $this->fingerprint = hash('sha256', $bytes);
++        // Keep the same open upload handle. Bind every later range read to the
++        // validated snapshot before dropping the full ZIP buffer.
++        foreach ($this->members as $name => $member) {
++            $hash = hash_init('sha256');
++            for ($n = 0; $n < $member['compressed']; $n += 65536) {
++                hash_update($hash, substr($bytes, $member['data_offset'] + $n, min(65536, $member['compressed'] - $n)));
++            }
++            $this->members[$name]['source'] = hash_final($hash);
++        }
++        unset($this->bytes);
++    }
++
++    public function __destruct()
++    {
++        if (is_resource($this->stream)) {
++            fclose($this->stream);
++        }
+     }
+
+@@ -37,5 +58,5 @@ final class Archive
+     public function fingerprint(): string
+     {
+-        return hash('sha256', $this->bytes);
++        return $this->fingerprint;
+     }
+
+@@ -45,6 +66,14 @@ final class Archive
+         $compressed = $member['compressed'];
+         $offset = $member['data_offset'];
++        if (fseek($this->stream, $offset) !== 0) {
++            self::invalid();
++        }
++        $hash = hash_init('sha256');
+         if ($member['method'] === 0) {
+-            $content = substr($this->bytes, $offset, $compressed);
++            $content = stream_get_contents($this->stream, $compressed);
++            if ($content === false) {
++                self::invalid();
++            }
++            hash_update($hash, $content);
+         } else {
+             if (!function_exists('inflate_init')) {
+@@ -56,7 +85,12 @@ final class Archive
+                 $length = min(512, $compressed - $read);
+                 $last = $read + $length === $compressed;
++                $chunk = fread($this->stream, $length);
++                if ($chunk === false || strlen($chunk) !== $length) {
++                    self::invalid();
++                }
++                hash_update($hash, $chunk);
+                 $part = @inflate_add(
+                     $stream,
+-                    substr($this->bytes, $offset + $read, $length),
++                    $chunk,
+                     $last ? ZLIB_FINISH : ZLIB_NO_FLUSH
+                 );
+@@ -71,5 +105,6 @@ final class Archive
+             }
+         }
+-        if (strlen($content) !== $member['size'] || hash('crc32b', $content) !== sprintf('%08x', $member['crc'])) {
++        if (hash_final($hash) !== $member['source'] || strlen($content) !== $member['size']
++            || hash('crc32b', $content) !== sprintf('%08x', $member['crc'])) {
+             self::invalid();
+         }

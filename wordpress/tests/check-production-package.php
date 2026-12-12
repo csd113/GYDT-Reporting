@@ -16,6 +16,9 @@ foreach (['synthetic-legacy-jpg.zip' => false, 'synthetic-opus-and-jpg.zip' => t
     $path = $argv[2] . '/' . $name;
     $archive = new Archive($path, Archive::MAX_ZIP);
     $package = Package::load($path, Archive::MAX_ZIP);
+    if ($package->archiveHash !== hash_file('sha256', $path)) {
+        throw new RuntimeException('The upload snapshot hash changed.');
+    }
     if (($package->data['city'] ?? null) !== ($opus ? 'Burnaby' : null)) {
         throw new RuntimeException('The production importer did not preserve the optional purchase city.');
     }

@@ -23,7 +23,7 @@ namespace {
 
 use GYDT\SampleResults\SubmissionLock;
 
-if (PHP_SAPI !== 'cli' || $argc !== 3) {
+if (PHP_SAPI !== 'cli' || !in_array($argc, [3, 4], true)) {
     exit(1);
 }
 
@@ -65,6 +65,14 @@ final class LockDatabase
         }
         if (str_starts_with($sql, 'SELECT IS_USED_LOCK')) {
             return $this->held ? '1' : '0';
+        }
+        if (($GLOBALS['argv'][3] ?? null) === '1.0.7') {
+            if ($sql === 'SELECT @@in_transaction = 0 AND @@autocommit = 1') {
+                return $this->stateUnknown ? null : ($this->inTransaction ? '0' : '1');
+            }
+            if ($sql === 'SELECT @@in_transaction') {
+                return $this->inTransaction ? '1' : '0';
+            }
         }
         if ($sql === 'SELECT VERSION()') {
             return '11.4-MariaDB';
@@ -111,7 +119,7 @@ $case = $argv[1];
 if (in_array($case, ['timeout', 'ambient'], true)) {
     $wpdb->timeout = $case === 'timeout';
     $wpdb->inTransaction = $case === 'ambient';
-    if (SubmissionLock::acquire() || SubmissionLock::busy() !== ($case === 'timeout') || $wpdb->held || $wpdb->reconnect_retries !== 5 || $wpdb->releaseCount !== 0
+    if (SubmissionLock::acquire() || (($argv[3] ?? null) !== '1.0.7' && SubmissionLock::busy() !== ($case === 'timeout')) || $wpdb->held || $wpdb->reconnect_retries !== 5 || $wpdb->releaseCount !== 0
         || $wpdb->closeCount !== 0 || $wpdb->inTransaction !== ($case === 'ambient')
         || $wpdb->acquireCount !== ($case === 'timeout' ? 1 : 0)) {
         throw new RuntimeException('A timed-out lock must not authorize a write or release a lock it did not obtain.');

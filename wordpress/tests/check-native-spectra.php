@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use GYDT\SampleResults\Spectrum;
+use GYDT\SampleResults\MediaFiles;
 
 $allowed = true;
 
@@ -44,3 +45,46 @@ foreach ([
 $allowed = false;
 check($zero, $resolve->invoke(null, $zero, $file));
 fwrite(STDOUT, "The numeric compatibility fix preserves native MIME validation and site upload rules.\n");
+
+if (($argv[2] ?? null) === '1.0.7') {
+    exit(0);
+}
+
+// Exercise exclusive reservations and rollback against private synthetic files.
+require $argv[1] . '/contract.php';
+require $argv[1] . '/media.php';
+require $argv[1] . '/import.php';
+function wp_upload_dir($date, $create = true): array { return ['path'=>$GLOBALS['root'], 'url'=>'https://synthetic.invalid/']; }
+function get_temp_dir(): string { return $GLOBALS['root']; }
+function wp_tempnam($name): string { return tempnam(get_temp_dir(), 'part'); }
+
+$root = sys_get_temp_dir() . '/gydt-media-' . bin2hex(random_bytes(10));
+if (!mkdir($root, 0700)) {
+    throw new RuntimeException('Cannot create scratch folder.');
+}
+$owner = new MediaFiles('00000000-0000-4000-8000-000000000001');
+$owner->check('2026-11-23');
+$temporary = $owner->temporary('sample.jpg');
+check([true, false], [$owner->cleanupTemps(), file_exists($temporary)]);
+// Model a recorded folder and handle, without connecting to a database.
+$dir = $root . '/gydt-00000000-0000-4000-8000-000000000001';
+mkdir($dir);
+$stat = stat($dir);
+(new ReflectionProperty(MediaFiles::class, 'directories'))->setValue($owner, [$dir=>[$stat['dev'], $stat['ino']]]);
+try {
+    $owner->check('2026-11-23');
+    throw new RuntimeException('Existing reservation accepted.');
+} catch (GYDT\SampleResults\Rejection) {
+}
+$file = "$dir/sample.jpg";
+$stream = fopen($file, 'x+b');
+$owner->created($file, $stream);
+fclose($stream);
+check([true], [$owner->owns($file)]);
+$other = "$dir/sample-150x150.jpg";
+file_put_contents($other, 'not registered');
+check([false, false, true], [$owner->rollback(), file_exists($file), file_exists($other)]);
+unlink($other);
+rmdir($dir);
+rmdir($root);
+echo "Media cleanup preserved the unregistered lookalike.\n";

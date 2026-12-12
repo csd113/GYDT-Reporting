@@ -6,6 +6,15 @@ const fs = require('node:fs');
 const elements = new Map();
 const requests = [];
 const timers = new Map();
+const pages = [];
+async function fetch(url, {body}) {
+    const cursor = body.get('before');
+    pages.push(cursor);
+    return {ok: true, json: async () => ({
+        day: '2026-11-23', rows: [], queue: [], total: 30,
+        next_before: cursor ? 0 : 26, seconds_to_midnight: 6000,
+    })};
+}
 let serial = 0;
 class Element extends EventTarget {
     style = {};
@@ -54,7 +63,7 @@ const list = document.querySelector('#gydt-queue-items');
 const window = new Element();
 window.setInterval = () => {};
 vm.runInNewContext(fs.readFileSync(process.argv[2], 'utf8'), {
-    document, window, FormData: Map, XMLHttpRequest: Request,
+    document, window, fetch, AbortController, FormData: Map, XMLHttpRequest: Request,
     setTimeout(fn, ms) { timers.set(++serial, {fn, ms}); return serial; },
     clearTimeout(id) { timers.delete(id); },
 });
@@ -91,6 +100,14 @@ async function test() {
     await step(() => click('Stop batch'));
     assert.equal(requests.length, 6);
     assert.equal(input.disabled, false);
+    const press = id => document.querySelector('#gydt-history-' + id).dispatchEvent(new Event('click'));
+    await step(() => press('refresh'));
+    assert.deepEqual(pages, [0]);
+    await step(() => press('next'));
+    assert.deepEqual(pages, [0, 26]);
+    await step(() => press('first'));
+    assert.deepEqual(pages, [0, 26, 0]);
+    console.log('History requests one page at a time.');
     console.log('Queue paused on cancel, timeout and lock contention. Checks never resubmitted a write.');
 }
 test().catch(error => { console.error(error); process.exitCode = 1; });

@@ -7,8 +7,11 @@ final class Updater
     private const SLUG = 'gydt-sample-results-importer';
     private const PLUGIN = self::SLUG . '/' . self::SLUG . '.php';
     private const URI = 'https://github.com/csd113/GYDT-Reporting';
-    private const API = 'https://api.github.com/repos/csd113/GYDT-Reporting/releases/latest';
-    private const CACHE = 'gydt_importer_latest_release_v1';
+    private const URI_API = 'https://api.github.com/repos/csd113/GYDT-Reporting/releases';
+    private const API = self::URI_API . '/latest';
+    private const CACHE = 'gydt_importer_latest_release_v2';
+    // Must match the existing carried release in scripts/release_preflight.py.
+    private const CARRIED_108 = 'sha256:929b0b3822814438b91a77fc501d55dff093a6e6a660b7326d7c12780828d61d';
     private const USER_AGENT = 'GYDT-Sample-Results-Importer';
     private const MAX_METADATA = 512 * 1024;
     private const MAX_PACKAGE = 8 * 1024 * 1024;
@@ -33,8 +36,8 @@ final class Updater
             'id' => self::URI,
             'slug' => self::SLUG,
             'version' => $release['version'],
-            'url' => self::URI . '/releases/tag/v' . $release['version'],
-            'package' => self::url($release['version']),
+            'url' => self::URI . '/releases/tag/v' . $release['tag'],
+            'package' => self::url($release['tag'], $release['version']),
             'requires_php' => '8.1',
         ];
     }
@@ -49,14 +52,14 @@ final class Updater
         return 'GYDT-Sample-Results-Importer-v' . $version . '.zip';
     }
 
-    private static function url(string $version): string
+    private static function url(string $tag, string $version): string
     {
-        return self::URI . '/releases/download/v' . $version . '/' . self::filename($version);
+        return self::URI . '/releases/download/v' . $tag . '/' . self::filename($version);
     }
 
     private static function newerThan(mixed $installed): ?array
     {
-        if (!self::version($installed)) {
+        if (!is_string($installed) || !preg_match('/\A' . self::VERSION . '(?:-dev)?\z/D', $installed)) {
             return null;
         }
         $release = self::release();
@@ -72,17 +75,30 @@ final class Updater
         if ($cached !== false) {
             return null;
         }
-        $response = wp_safe_remote_get(self::API, [
+        $release = self::metadata(self::API);
+        if ($release && $release['tag'] !== $release['version'] && $release['tag'] !== '1.0.8') {
+            // A future desktop-only release must carry the identical published plugin.
+            $original = self::metadata(self::URI_API . '/tags/v' . $release['version']);
+            if (!$original || $original['tag'] !== $release['version'] || $original['version'] !== $release['version']
+                || $original['size'] !== $release['size'] || !hash_equals($original['digest'], $release['digest'])) {
+                $release = null;
+            }
+        }
+        set_site_transient(self::CACHE, $release ?? [], $release === null ? 15 * MINUTE_IN_SECONDS : 6 * HOUR_IN_SECONDS);
+        return $release;
+    }
+
+    private static function metadata(string $url): ?array
+    {
+        $response = wp_safe_remote_get($url, [
             'timeout' => 5,
             'redirection' => 0,
             'user-agent' => self::USER_AGENT,
             'limit_response_size' => self::MAX_METADATA,
             'headers' => ['Accept' => 'application/vnd.github+json'],
         ]);
-        $release = is_wp_error($response) || wp_remote_retrieve_response_code($response) !== 200
+        return is_wp_error($response) || wp_remote_retrieve_response_code($response) !== 200
             ? null : self::parse(wp_remote_retrieve_body($response));
-        set_site_transient(self::CACHE, $release ?? [], $release === null ? 15 * MINUTE_IN_SECONDS : 6 * HOUR_IN_SECONDS);
-        return $release;
     }
 
     private static function parse(string $body): ?array
@@ -91,21 +107,24 @@ final class Updater
         $tag = $data['tag_name'] ?? null;
         if (($data['draft'] ?? null) !== false || ($data['prerelease'] ?? null) !== false
             || empty($data['published_at']) || !is_string($tag) || !str_starts_with($tag, 'v')
-            || !self::version($version = substr($tag, 1)) || !is_array($data['assets'] ?? null)) {
+            || !self::version($desktop = substr($tag, 1)) || !is_array($data['assets'] ?? null)) {
             return null;
         }
         $found = null;
         foreach ($data['assets'] as $asset) {
-            if (($asset['name'] ?? null) !== self::filename($version)) {
+            $name = $asset['name'] ?? null;
+            if (!is_string($name) || !str_starts_with($name, 'GYDT-Sample-Results-Importer-v') || !str_ends_with($name, '.zip')) {
                 continue;
             }
+            $version = substr($name, strlen('GYDT-Sample-Results-Importer-v'), -4);
             $item = [
+                'tag' => $desktop,
                 'version' => $version,
                 'size' => $asset['size'] ?? null,
                 'digest' => $asset['digest'] ?? null,
             ];
             if ($found !== null || ($asset['state'] ?? null) !== 'uploaded'
-                || ($asset['browser_download_url'] ?? null) !== self::url($version) || !self::validAsset($item)) {
+                || ($asset['browser_download_url'] ?? null) !== self::url($desktop, $version) || !self::validAsset($item)) {
                 return null;
             }
             $found = $item;
@@ -115,7 +134,10 @@ final class Updater
 
     private static function validAsset(array $asset): bool
     {
-        return self::version($asset['version'] ?? null) && is_int($asset['size'] ?? null)
+        return self::version($asset['tag'] ?? null) && self::version($asset['version'] ?? null)
+            && version_compare($asset['version'], $asset['tag'], '<=')
+            && ($asset['tag'] !== '1.0.8' || ($asset['version'] === '1.0.7' && ($asset['digest'] ?? null) === self::CARRIED_108))
+            && is_int($asset['size'] ?? null)
             && $asset['size'] >= 22 && $asset['size'] <= self::MAX_PACKAGE
             && is_string($asset['digest'] ?? null)
             && preg_match('/\Asha256:[a-f0-9]{64}\z/D', $asset['digest']) === 1;
@@ -138,7 +160,7 @@ final class Updater
         $installed = get_file_data(__DIR__ . '/' . self::SLUG . '.php', ['Version' => 'Version']);
         $release = self::newerThan($installed['Version']);
         if ($reply !== false || !$upgrader instanceof \Plugin_Upgrader || $release === null
-            || $package !== self::url($release['version'])) {
+            || $package !== self::url($release['tag'], $release['version'])) {
             return self::unverified();
         }
 
@@ -206,11 +228,15 @@ final class Updater
             return false;
         }
         $main = 0;
+        $seen = [];
         foreach ($items as $item) {
-            if (!str_starts_with($item['filename'], self::SLUG . '/')) {
+            $name = $item['filename'];
+            if (!str_starts_with($name, self::SLUG . '/') || isset($seen[$name])
+                || !preg_match('/\A[a-z0-9-]+\/[a-z0-9-]+\.(?:php|js|css|xml)\z/D', $name) || $item['folder']) {
                 return false;
             }
-            if ($item['filename'] === self::PLUGIN) {
+            $seen[$name] = true;
+            if ($name === self::PLUGIN) {
                 if ($item['folder'] || $item['size'] < 1 || $item['size'] > 128 * 1024) {
                     return false;
                 }

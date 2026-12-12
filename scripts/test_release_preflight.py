@@ -119,6 +119,14 @@ class ReleaseTest(unittest.TestCase):
                 self.sums()
                 gate.check(self.home, self.TAG)
 
+    def test_new_importer_requires_the_media_owner_module(self):
+        self.package(wp="1.0.9")
+        with self.assertRaises(gate.Hold):
+            gate.check_zip(self.home / self.wp, 2, "1.0.9")
+        with zipfile.ZipFile(self.home / self.wp, "a") as z:
+            z.writestr(gate.PLUGIN + "/media.php", "synthetic")
+        gate.check_zip(self.home / self.wp, 2, "1.0.9")
+
     def test_1_0_8_requires_the_exact_carried_1_0_7_importer(self):
         tag = "v1.0.8"
         self.mac, self.win, self.wp = gate.names(tag)
