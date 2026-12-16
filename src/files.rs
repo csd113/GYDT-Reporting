@@ -122,6 +122,11 @@ pub struct ConflictSnapshot {
 
 impl ConflictSnapshot {
     #[must_use]
+    pub fn directory_unchanged(&self) -> bool {
+        Handle::from_path(&self.directory).is_ok_and(|handle| handle == self.identity)
+    }
+
+    #[must_use]
     pub fn directory(&self) -> &Path {
         &self.directory
     }

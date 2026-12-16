@@ -108,6 +108,34 @@ type Members = BTreeMap<String, Vec<u8>>;
 
 fn validated_members(path: &Path) -> Result<(Members, Uuid, Manifest)> {
     let bytes = read_file(path, MAX_ZIP, "ZIP")?;
+    validated_bytes(bytes)
+}
+
+/// Match a previously completed Results ZIP by UUID and every requested
+/// member. A retry has a new manifest timestamp and local click time.
+pub(super) fn same_result(bytes: Vec<u8>, candidate: &[u8]) -> Result<bool> {
+    let (mut prior, id, manifest) = validated_bytes(bytes)?;
+    let (mut next, next_id, next_manifest) = validated_bytes(candidate.to_vec())?;
+    if id != next_id || manifest.catalogue_version != next_manifest.catalogue_version {
+        return Ok(false);
+    }
+    fn content(members: &mut Members) -> Result<serde_json::Value> {
+        members.remove(MANIFEST);
+        let bytes = members.remove(DATA).ok_or("Missing sample data.")?;
+        let payload: Payload = serde_json::from_slice(&bytes)?;
+        if !payload.reporting.valid() {
+            return Err("Invalid archived reporting fields.".into());
+        }
+        let mut value: serde_json::Value = serde_json::from_slice(&bytes)?;
+        if let Some(report) = value.get_mut("reporting").and_then(serde_json::Value::as_object_mut) {
+            report.remove("visit_date");
+        }
+        Ok(value)
+    }
+    Ok(content(&mut prior)? == content(&mut next)? && prior == next)
+}
+
+fn validated_bytes(bytes: Vec<u8>) -> Result<(Members, Uuid, Manifest)> {
     let mut archive = ZipArchive::new(Cursor::new(bytes.as_slice()))
         .map_err(|_| invalid("This file is an invalid or unsupported sample ZIP."))?;
     validate_archive(&mut archive, &bytes)?;
@@ -429,6 +457,7 @@ impl Manifest {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Payload {
+    reporting: gydt_results_compiler::Reporting,
     submission_number: String,
     visit: u32,
     site: String,
@@ -498,6 +527,7 @@ impl Payload {
             return Err("The ZIP answers unexpected effects without answering sample use.".into());
         }
         Ok(Draft {
+            intake: self.reporting.intake,
             id,
             title: self.submission_number,
             suggested_title: None,
@@ -539,6 +569,9 @@ impl Payload {
     }
 
     fn validate_details(&self) -> Result<()> {
+        if !self.reporting.valid() {
+            return Err("Invalid reporting fields in the Results ZIP.".into());
+        }
         checked_text(&self.submission_number, 200, "submission number")?;
         checked_text(&self.client, 255, "code word")?;
         if let Some(city) = &self.city

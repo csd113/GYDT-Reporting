@@ -17,6 +17,8 @@ use super::model::{Draft, Result, Site, parse_visit, valid_date};
 pub(super) struct Settings {
     pub(super) site: Site,
     pub(super) codes: [String; 2],
+    #[serde(default)]
+    migrated_spectra_numbers: bool,
     pub(super) folder: Option<PathBuf>,
     #[serde(default)]
     pub(super) folder_day: Option<String>,
@@ -42,6 +44,7 @@ impl Settings {
             site: Site::default(),
             codes: [CollectionSite::ExampleEast, CollectionSite::ExampleWest]
                 .map(|site| profile.site(site).code().into()),
+            migrated_spectra_numbers: true,
             folder: None,
             folder_day: None,
             attach_opus: false,
@@ -330,7 +333,7 @@ impl Store {
 
     pub(super) fn book(&self, profile: &Profile) -> Result<Book> {
         let path = self.root.join("book.json");
-        let book = load::<Book>(&path)?.unwrap_or_else(|| Book::for_profile(profile));
+        let mut book = load::<Book>(&path)?.unwrap_or_else(|| Book::for_profile(profile));
         if !book
             .settings
             .codes
@@ -338,6 +341,15 @@ impl Store {
             .all(|code| Settings::valid_code(code))
         {
             return Err("The saved Settings contain an invalid submission code.".into());
+        }
+        if !book.settings.migrated_spectra_numbers {
+            for (code, site) in book.settings.codes.iter_mut().zip(Site::ALL) {
+                if code == "009" && profile.site(site.into()).code() == "011" {
+                    *code = "011".into();
+                }
+            }
+            book.settings.migrated_spectra_numbers = true;
+            self.save_book(&book)?;
         }
         Ok(book)
     }

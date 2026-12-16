@@ -8,6 +8,9 @@ mod opus;
 mod package;
 mod photo;
 mod profile;
+mod reporting;
+
+pub use reporting::{Intake, Lab, Reporting};
 
 use std::path::PathBuf;
 
@@ -22,6 +25,7 @@ pub use model::{
 pub use model::{DEFAULT_PURCHASE_CITY, purchase_cities};
 pub use opus::{MAX_OPUS_BYTES, OpusSource};
 pub use package::{
+    DailySample, prepare_daily_samples, prepare_reporting_export,
     Contact, ExportHistoryEntry, ExportRequest, PreparedExport, Spectrum, prepare_export,
     prepare_profile_export, prepare_profile_export_with_media, prepare_profile_export_with_opus,
 };
@@ -54,7 +58,7 @@ pub enum ExportError {
     #[error("Sample number {0} requires explicit re-export confirmation")]
     ReexportConfirmation(String),
     #[error(
-        "Select samples from the same testing site, analysis date, and Visit number for one client draft. Use WordPress-only export for a mixed selection."
+        "Select samples from the same testing site, analysis date, and Visit number for one client draft. Select Skip client draft for a mixed selection."
     )]
     MixedContactVisit,
     #[error("More than one output would use the filename {0}")]

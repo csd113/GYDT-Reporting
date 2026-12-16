@@ -1,4 +1,5 @@
 mod archive;
+mod bccsu;
 #[cfg(all(target_os = "windows", target_env = "msvc"))]
 mod camera_helper;
 mod export;
@@ -194,6 +195,7 @@ struct DiscardTab {
 
 enum Dialog {
     ExportFolder,
+    Package(String, Option<PathBuf>),
     DiscardTab(DiscardTab),
     PhotoPrompt,
     ReplacePhoto(usize, PendingPhoto),
@@ -203,7 +205,9 @@ enum Dialog {
     Webcam(Box<webcam::Preview>),
     Batch(Vec<bool>, bool),
     Repeat(Selection, Vec<String>),
+    ConfirmPrepared(Job, Box<Plan>, Vec<String>),
     Overwrite(Job, Box<Plan>),
+    Partial(Job, Box<Plan>, String),
     Notice(&'static str, String),
 }
 
@@ -246,6 +250,8 @@ struct App {
     settings: Option<SettingsPane>,
     show_settings: bool,
     worker: Worker,
+    mode: export::Mode,
+    export_click: Option<export::Click>,
     completion: Option<Completion>,
     status: Option<String>,
     save_error: Option<String>,
@@ -287,6 +293,8 @@ impl App {
             settings: None,
             show_settings: false,
             worker: Worker::default(),
+            mode: export::Mode::default(),
+            export_click: None,
             completion: None,
             status: None,
             save_error: None,
@@ -414,9 +422,9 @@ impl App {
             let index = self.tab_index(token).ok_or("Open the sample again before exporting.")?;
             let tab = self.tabs.get(index).ok_or("Open the sample again before exporting.")?;
             let mut draft = tab.draft.clone();
-            if tab.contact_source.is_some() && !selection.wordpress_only {
+            if tab.contact_source.is_some() && !selection.wordpress_only && self.mode != export::Mode::Bccsu {
                 let source = self.contact_source_index(index).and_then(|source| self.tabs.get(source))
-                    .ok_or("The first sample is closed or its visit has changed. Open it to use its contact, detach this sample to enter contact details, or export WordPress only.")?;
+                    .ok_or("The first sample is closed or its visit has changed. Open it to use its contact, detach this sample to enter contact details, or skip the client draft.")?;
                 draft.channel = source.draft.channel;
                 draft.address.clone_from(&source.draft.address);
             }
@@ -1005,6 +1013,14 @@ fn nearest_directory(path: &Path) -> Option<&Path> {
 }
 
 impl App {
+    fn package_bccsu(&mut self) {
+        let settings = &self.book.settings;
+        let day = settings.folder_day.clone()
+            .or_else(|| analysis_day().ok().map(|day| day.to_string()))
+            .unwrap_or_default();
+        self.dialog = Some(Dialog::Package(day, settings.folder.clone()));
+    }
+
     fn export_active(&mut self, ctx: &Context) {
         if let Some(token) = self.active_token() {
             self.begin_export(
@@ -1019,6 +1035,25 @@ impl App {
     }
 
     fn begin_export(&mut self, ctx: &Context, selection: Selection) {
+        match export::Click::now() {
+            Ok(click) => self.export_click = Some(click),
+            Err(error) => {
+                self.notice("Check the workstation clock and time zone", error.to_string());
+                return;
+            }
+        }
+        self.resume_export(ctx, selection);
+    }
+
+    fn resume_export(&mut self, ctx: &Context, selection: Selection) {
+        let Some(click) = self.export_click.clone() else {
+            self.notice("Missing visit time", "Click Export again.");
+            return;
+        };
+        if analysis_day().ok() != Some(click.day) {
+            self.notice("Export day changed", "Choose today's folder and click Export again.");
+            return;
+        }
         let mut missing = Vec::new();
         for &token in &selection.tabs {
             if let Some(index) = self.tab_index(token)
@@ -1079,7 +1114,11 @@ impl App {
         let opus_folder = match self.export_opus_folder(&drafts, &folder) {
             Ok(folder) => folder,
             Err(error) => {
-                self.notice("Check the OPUS folder", error);
+                self.notice(if self.mode == export::Mode::WordPress {
+                    "Check the OPUS folder"
+                } else {
+                    "BCCSU export blocked by OPUS settings"
+                }, error);
                 return;
             }
         };
@@ -1096,6 +1135,8 @@ impl App {
             job,
             drafts,
             export::Destination {
+                mode: self.mode,
+                click,
                 folder,
                 app_data: Some(self.store.data_folder().to_owned()),
                 use_webp: self.book.settings.use_webp,
@@ -1115,6 +1156,22 @@ impl App {
         drafts: &[Draft],
         folder: &Path,
     ) -> std::result::Result<Option<PathBuf>, &'static str> {
+        let resolved = folder.canonicalize().map_err(|_| "Check the export folder.")?;
+        if resolved.ancestors().filter_map(Path::file_name).any(|name| {
+            [bccsu::DATA, bccsu::STATE].iter().any(|reserved| {
+                name.eq_ignore_ascii_case(std::ffi::OsStr::new(reserved))
+            })
+        }) {
+            return Err("Choose the day folder above bccsu-export-data.");
+        }
+        if self.mode != export::Mode::WordPress
+            && let Some(source) = &self.book.settings.opus_folder
+            && [folder.join(bccsu::DATA), folder.join(bccsu::STATE)].iter().any(|path| {
+                source == path || same_file::is_same_file(source, path).unwrap_or(false)
+            })
+        {
+            return Err("Keep the instrument folder separate from BCCSU staging.");
+        }
         let needs_source = drafts.iter().any(|draft| {
             draft
                 .spectrum
@@ -1184,7 +1241,7 @@ impl App {
             );
             return;
         };
-        if self
+        if day != plan.click.day || self
             .book
             .settings
             .today_folder(day)
@@ -1213,6 +1270,11 @@ impl App {
 
     fn handle_export(&mut self, ctx: &Context, event: Event) {
         match event {
+            Event::Packaged(Ok(path)) => self.notice(
+                "BCCSU package ready",
+                format!("Saved for manual upload at {}.", path.display()),
+            ),
+            Event::Packaged(Err(error)) => self.notice("Can't package BCCSU data", error.to_string()),
             Event::Prepared(job, drafts, result) => {
                 self.retain_codes(&job, &drafts);
                 if let Err(error) = self.flush(true) {
@@ -1226,15 +1288,23 @@ impl App {
                         self.show_overwrite_or_write(ctx, job, Box::new(prepared.plan));
                     }
                     Ok(prepared) => {
-                        self.dialog =
-                            Some(Dialog::Repeat(job.selection, prepared.needs_confirmation));
+                        self.dialog = Some(Dialog::ConfirmPrepared(
+                            job, Box::new(prepared.plan), prepared.needs_confirmation,
+                        ));
                     }
-                    Err(error) => self.notice("Can't prepare export", error.to_string()),
+                    Err(error) => self.notice(match self.mode {
+                        export::Mode::Combined => "WordPress and BCCSU export stopped",
+                        export::Mode::WordPress => "WordPress export stopped",
+                        export::Mode::Bccsu => "BCCSU export stopped",
+                    }, error.to_string()),
                 }
             }
             Event::Written(job, mut plan, Err(WriteError::Conflicts(snapshot))) => {
                 plan.approved = snapshot;
                 self.show_overwrite_or_write(ctx, job, plan);
+            }
+            Event::Written(job, plan, result) if plan.daily_result.is_some() => {
+                self.finish_daily(job, plan, result);
             }
             Event::Written(_, plan, Err(error)) => {
                 let mut message = export::write_error(&error);
@@ -1257,9 +1327,91 @@ impl App {
                 let warning = success.cleanup_warning.map(|warning| warning.to_string());
                 self.complete(&job, &plan, success.written, warning);
             }
-            Event::Repeat(selection, names) => self.dialog = Some(Dialog::Repeat(selection, names)),
+            Event::Repeat(job, plan, names) => self.dialog = Some(Dialog::ConfirmPrepared(job, plan, names)),
             Event::Blocked(message) => self.notice("Export stopped", message),
         }
+    }
+
+    fn finish_daily(
+        &mut self,
+        mut job: Job,
+        mut plan: Box<Plan>,
+        wordpress: std::result::Result<gydt_results_compiler::WriteSuccess, WriteError>,
+    ) {
+        let Some(daily) = plan.daily_result.take() else { return };
+        let mut files = Vec::new();
+        let mut warning = None;
+        let wp_error = match wordpress {
+            Ok(success) => {
+                files = success.written;
+                warning = success.cleanup_warning.map(|w| w.to_string());
+                plan.preparation_error.clone()
+            }
+            Err(error) => {
+                for draft in plan.published_drafts(export::written_before_error(&error)) {
+                    self.book.add_history(draft);
+                    self.history_pending = true;
+                }
+                Some(export::write_error(&error))
+            }
+        };
+        let daily_error = match daily {
+            Ok(paths) => {
+                files.extend(paths);
+                None
+            }
+            Err(error) => Some(error.to_string()),
+        };
+        if wp_error.is_none() && daily_error.is_none() {
+            self.complete(&job, &plan, files, warning);
+            return;
+        }
+        let wp_done = plan.wordpress && wp_error.is_none();
+        let csv_done = daily_error.is_none();
+        let mut message = String::new();
+        if plan.wordpress {
+            message.push_str(&wp_error.map_or_else(
+                || "WordPress files saved.\n".into(),
+                |e| format!("WordPress incomplete. {e}\n"),
+            ));
+        }
+        message.push_str(&daily_error.map_or_else(
+            || "BCCSU CSV and spectra saved.".into(),
+            |e| format!("BCCSU incomplete. {e}"),
+        ));
+        if let Some(warning) = warning {
+            message.push_str(&format!("\n{warning}"));
+        }
+        if wp_done || csv_done {
+            for draft in plan.drafts() {
+                self.book.add_history(draft);
+            }
+            self.history_pending = true;
+            self.rescan();
+        }
+        if self.history_pending && let Err(error) = self.flush(true) {
+            message.push_str(&format!("\nLocal export history still needs to be saved. {error}"));
+        }
+        if wp_done {
+            plan.wordpress = false;
+            if plan.daily.as_ref().is_some_and(|batch| batch.iter().any(|s| s.spectrum.is_none())) {
+                message.push_str("\nAfter configuring OPUS, select BCCSU export only to finish.");
+                self.notice("Export incomplete", message);
+                return;
+            }
+        } else if csv_done {
+            plan.daily = None;
+            if plan.preparation_error.is_some() {
+                message.push_str("\nCorrect the issue and select WordPress export only to finish.");
+                self.notice("Export incomplete", message);
+                return;
+            }
+        } else {
+            self.notice("Export incomplete", message);
+            return;
+        }
+        job.selection.confirmed = true;
+        self.dialog = Some(Dialog::Partial(job, plan, message));
     }
 
     fn complete(&mut self, job: &Job, plan: &Plan, files: Vec<PathBuf>, warning: Option<String>) {

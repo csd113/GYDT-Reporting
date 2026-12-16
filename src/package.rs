@@ -1,3 +1,6 @@
+#[path = "csv_row.rs"]
+mod csv_row;
+
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io::{Cursor, Write as _},
@@ -11,7 +14,7 @@ use zip::{CompressionMethod, System, ZipWriter, write::SimpleFileOptions};
 
 use crate::{
     AdverseEvents, Catalogue, CollectionSite, Consumption, ExportError, OpusSource, Profile,
-    Sample, Strips, Substance, draft, invalid, live_textures, opus::MAX_BATCH_OPUS_BYTES, sha256,
+    Reporting, Sample, Strips, Substance, draft, invalid, live_textures, opus::MAX_BATCH_OPUS_BYTES, sha256,
 };
 
 const MAX_MANIFEST: usize = 8 * 1024;
@@ -121,6 +124,18 @@ pub struct PreparedExport {
 }
 
 impl PreparedExport {
+    /// A destination guard for an export that has no WordPress artifacts.
+    #[must_use]
+    pub fn empty() -> Self {
+        Self { outputs: Vec::new(), history: Vec::new(), opus_source: None }
+    }
+
+    /// Exclude already published artifacts from a retry. The caller must keep
+    /// their fingerprints and recheck them at publication.
+    pub fn skip_published(&mut self, mut published: impl FnMut(&str, &[u8]) -> bool) {
+        self.outputs.retain(|artifact| !published(&artifact.name, &artifact.bytes));
+    }
+
     /// The exact filenames to show before writing or approving replacements.
     pub fn filenames(&self) -> impl ExactSizeIterator<Item = &str> {
         self.outputs.iter().map(|output| output.name.as_str())
@@ -261,6 +276,7 @@ struct BatchMedia<'a> {
     opus: Option<&'a OpusSource>,
     spectra: &'a [Spectrum<'a>],
     load_photo: Option<&'a LoadPhoto<'a>>,
+    reporting: &'a [Reporting],
 }
 
 impl BatchMedia<'_> {
@@ -316,6 +332,26 @@ pub fn prepare_profile_export_with_media(
     spectra: &[Spectrum<'_>],
     load_photo: &LoadPhoto<'_>,
 ) -> Result<PreparedExport, ExportError> {
+    prepare_reporting_export(samples, profile, request, opus, spectra, load_photo, &[])
+}
+
+/// Prepare Results ZIPs using the visit information captured by the desktop.
+/// # Errors
+/// Returns an error if the selection, fields, attachments or history are invalid.
+pub fn prepare_reporting_export(
+    samples: &mut [Sample],
+    profile: &Profile,
+    request: ExportRequest<'_>,
+    opus: Option<&OpusSource>,
+    spectra: &[Spectrum<'_>],
+    load_photo: &LoadPhoto<'_>,
+    reporting: &[Reporting],
+) -> Result<PreparedExport, ExportError> {
+    if !reporting.is_empty()
+        && (reporting.len() != samples.len() || reporting.iter().any(|value| !value.valid()))
+    {
+        return Err(invalid("reporting", "Review the visit date and advanced fields."));
+    }
     if !spectra.is_empty() && spectra.len() != samples.len() {
         return Err(ExportError::Opus(
             "The spectrum selection changed. Review the batch.".into(),
@@ -331,8 +367,49 @@ pub fn prepare_profile_export_with_media(
             opus,
             spectra,
             load_photo: Some(load_photo),
+            reporting,
         },
     )
+}
+
+/// One validated row and the guarded spectrum used by both destinations.
+pub struct DailySample {
+    pub id: Uuid,
+    pub row: Vec<String>,
+    pub spectrum: Option<(String, Vec<u8>)>,
+}
+
+/// Validate the entire selection before taking the first instrument snapshot.
+/// No WordPress archives, photos, client details or code words are produced here.
+/// # Errors
+/// Returns an error for an invalid submission, duplicate or unreadable spectrum.
+pub fn prepare_daily_samples(
+    samples: &[Sample],
+    profile: &Profile,
+    request: ExportRequest<'_>,
+    opus: Option<&OpusSource>,
+    spectra: &[Spectrum<'_>],
+    reporting: &[Reporting],
+) -> Result<Vec<DailySample>, ExportError> {
+    if samples.is_empty() || samples.len() != spectra.len() || samples.len() != reporting.len() {
+        return Err(invalid("selection", "Review the selected samples."));
+    }
+    let media = BatchMedia { opus, spectra, ..BatchMedia::default() };
+    let payloads = samples.iter().map(|sample| {
+        validate(sample, profile.catalogue(), profile.site(sample.site).token())
+    }).collect::<Result<Vec<_>, _>>()?;
+    collect_history(samples, &payloads, &request)?;
+    let mut total = 0;
+    samples.iter().zip(&payloads).zip(reporting).enumerate()
+        .map(|(index, ((sample, payload), report))| {
+            let spectrum = media.spectrum(index, payload, &mut total)?;
+            Ok(DailySample {
+                id: sample.id,
+                row: payload.csv_row(profile.catalogue(), report, sample.notes.as_deref()),
+                spectrum,
+            })
+        })
+        .collect()
 }
 
 const fn fixture_site(site: CollectionSite) -> &'static str {
@@ -433,7 +510,19 @@ fn prepare<'a>(
         }
         let spectrum = media.spectrum(index, payload, &mut opus_size)?;
         let photo = media.photo(index, sample)?;
+        let default_reporting;
+        let reporting = if let Some(reporting) = media.reporting.get(index) {
+            reporting
+        } else {
+            default_reporting = Reporting::new(
+                crate::Intake::default(),
+                request.exported_at,
+                TimeZone::try_system().map_err(|_| invalid("visit date", "Check the system time zone."))?,
+            );
+            &default_reporting
+        };
         let bytes = package(
+            reporting,
             sample.id,
             photo.as_ref().or(sample.photo.as_ref()),
             payload,
@@ -833,6 +922,7 @@ fn collect_history(
 }
 
 fn package(
+    reporting: &Reporting,
     sample_id: Uuid,
     photo: Option<&crate::Photo>,
     payload: &Payload<'_>,
@@ -841,7 +931,13 @@ fn package(
     catalogue_version: &str,
     spectrum: Option<(&str, &[u8])>,
 ) -> Result<Vec<u8>, ExportError> {
-    let data = serde_json::to_vec(payload)?;
+    #[derive(Serialize)]
+    struct ResultData<'a> {
+        #[serde(flatten)]
+        sample: &'a Payload<'a>,
+        reporting: &'a Reporting,
+    }
+    let data = serde_json::to_vec(&ResultData { sample: payload, reporting })?;
     if data.len() > MAX_DATA {
         return Err(invalid(
             "sample data",

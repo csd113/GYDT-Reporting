@@ -1,0 +1,187 @@
+diff --git a/contract.php b/contract.php
+--- a/contract.php
++++ b/contract.php
+@@ -50,1 +50,2 @@
+-        'client' => 'Code word',
++        'client' => 'Code word',
++        'reporting' => 'Reporting details',
+@@ -178,1 +179,2 @@
+-        self::text($data['submission_number'], 200, 'Submission number');
++        $data['reporting'] = self::reporting($data['reporting']);
++        self::text($data['submission_number'], 200, 'Submission number');
+@@ -244,1 +246,29 @@
+-    public static function detectedRow(mixed $substance, mixed $percentage, mixed $other, string $label): array
++    private static function reporting(mixed $value): array
++    {
++        $report = self::object($value, 'Reporting details', [
++            'intake' => 'Intake', 'visit_date' => 'Visit date', 'province' => 'Province',
++            'technician' => 'Technician', 'collected_offsite' => 'Collected offsite',
++            'technician_witness_disposal' => 'Technician witness disposal',
++            'saved_for_confirmatory' => 'Saved for confirmatory',
++        ]);
++        $intake = self::object($report['intake'], 'Intake', [
++            'mail_in' => 'Mail-in', 'alert_recommended' => 'Alert recommended',
++            'confirmatory_lab' => 'Confirmatory lab', 'flag_for_review' => 'Flag for review',
++        ]);
++        if (!is_string($report['visit_date'])
++            || !preg_match('/\A(\d{4}-\d{2}-\d{2}) (?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\z/D', $report['visit_date'], $parts)
++            || !self::validDate($parts[1])) {
++            throw new Rejection('The workstation visit date and time are invalid.');
++        }
++        if ($report['province'] !== 'BC' || $report['technician'] !== 'GYDT-tech'
++            || $report['collected_offsite'] !== false || $report['technician_witness_disposal'] !== true
++            || !is_bool($intake['mail_in']) || !is_bool($intake['alert_recommended'])
++            || !is_bool($intake['flag_for_review']) || !is_bool($report['saved_for_confirmatory'])
++            || !in_array($intake['confirmatory_lab'], $report['saved_for_confirmatory'] ? ['Substance', 'DAS'] : [''], true)) {
++            throw new Rejection('Invalid collection, technician or advanced reporting fields.');
++        }
++        $report['intake'] = $intake;
++        return $report;
++    }
++
++    public static function detectedRow(mixed $substance, mixed $percentage, mixed $other, string $label): array
+diff --git a/import.php b/import.php
+--- a/import.php
++++ b/import.php
+@@ -128,1 +128,1 @@
+-        $fields['expected'] = self::expectedField($package->data);
++        $fields['reporting']['expected'] = self::expectedField($package->data);
+@@ -230,1 +230,86 @@
+-    private static function acfValues(array $data): array
++    // Resolve only unambiguous active editor definitions. Labels below are
++    // approved form concepts, never metadata names or guessed field keys.
++    private static function label(string $text): string
++    {
++        return strtolower(rtrim(trim($text), '?'));
++    }
++
++    private static function choice(array $field, string $wanted, string $label): string
++    {
++        $matches = [];
++        foreach ($field['choices'] ?? [] as $value => $text) {
++            if (is_string($text) && self::label($text) === self::label($wanted) && (string) $value !== '') {
++                $matches[] = (string) $value;
++            }
++        }
++        if (count($matches) !== 1) {
++            throw new Rejection("Check the $wanted choice for $label in Test Results.");
++        }
++        return $matches[0];
++    }
++
++    private static function reportingValue(array $field, string $label, bool|string $value): string|array
++    {
++        $type = $field['type'] ?? '';
++        if (empty($field['disabled']) && empty($field['readonly']) && empty($field['multiple'])) {
++            if ($type === 'true_false' && is_bool($value)) {
++                return $value ? '1' : '0';
++            }
++            if ($type === 'date_time_picker' && $label === 'Visit date') {
++                return $value;
++            }
++            if ($type === 'text' && is_string($value)
++                && (empty($field['maxlength']) || strlen($value) <= (int) $field['maxlength'])) {
++                return $value;
++            }
++            if (in_array($type, ['radio', 'select', 'button_group'], true) && is_array($field['choices'] ?? null)) {
++                return self::choice($field, is_bool($value) ? ($value ? 'Yes' : 'No') : $value, $label);
++            }
++            if ($type === 'checkbox' && is_bool($value) && is_array($field['choices'] ?? null)
++                && count($field['choices']) === 1 && ($value || empty($field['required']))) {
++                $text = reset($field['choices']);
++                if (is_string($text) && in_array(self::label($text), ['yes', self::label($label)], true)) {
++                    return $value ? [self::choice($field, $text, $label)] : [];
++                }
++            }
++        }
++        throw new Rejection("Check the writable $label field type and choices in Test Results.");
++    }
++
++    private static function reportingFields(array $active, array $report): array
++    {
++        $intake = $report['intake'];
++        $values = [
++            'Visit date' => $report['visit_date'],
++            'Technician' => $report['technician'],
++            'Collected offsite' => $report['collected_offsite'],
++            'Technician witness disposal' => $report['technician_witness_disposal'],
++            'Alert recommended' => $intake['alert_recommended'],
++            'Saved for confirmatory' => $report['saved_for_confirmatory'],
++            'Flag for review' => $intake['flag_for_review'],
++        ];
++        if ($report['saved_for_confirmatory']) {
++            $values['Confirmatory lab'] = $intake['confirmatory_lab'];
++        }
++        $byLabel = $byName = $resolved = [];
++        foreach ($active as $field) {
++            $byLabel[self::label((string) ($field['label'] ?? ''))][] = $field;
++            $byName[$field['name'] ?? ''][] = $field;
++        }
++        foreach ($values as $label => $value) {
++            $matches = $byLabel[self::label($label)] ?? [];
++            $field = $matches[0] ?? [];
++            $name = $field['name'] ?? '';
++            $key = $field['key'] ?? '';
++            if (count($matches) !== 1 || !is_string($key) || $key === '' || !is_string($name)
++                || !preg_match('/\A[a-zA-Z][a-zA-Z0-9_]*\z/D', $name) || count($byName[$name] ?? []) !== 1
++                || isset(self::ACF_FIELDS[$name]) || in_array($key, self::ACF_FIELDS, true)
++                || in_array($name, ['expected', 'expected_substance', 'results'], true)) {
++                throw new Rejection("Check the unique active $label field in the Test Results editor.");
++            }
++            $resolved[$name] = [$key, self::reportingValue($field, $label, $value)];
++        }
++        return $resolved;
++    }
++
++    private static function acfValues(array $data): array
+@@ -235,2 +320,3 @@
+-        // Older exports omit City. Preserve their default without changing the testing site.
+-        $data += ['sample_collection' => 'walk-in', 'province' => 'BC', 'city' => 'Vancouver'];
++        $report = $data['reporting'];
++        $data['province'] = $report['province'];
++        $data['city'] ??= 'Vancouver';
+@@ -246,2 +332,5 @@
+-        foreach ($fields as $name => $value) {
+-            $field = $active[self::ACF_FIELDS[$name]] ?? null;
++        $collection = $active[self::ACF_FIELDS['sample_collection']] ?? [];
++        $fields['sample_collection'] = $report['intake']['mail_in']
++            ? self::choice($collection, 'Mail-in', 'Collection location') : 'walk-in';
++        foreach ($fields as $name => $value) {
++            $field = $active[self::ACF_FIELDS[$name]] ?? null;
+@@ -253,4 +342,5 @@
+-        return $fields;
+-    }
+-
+-    private static function store(Package $package, array $fields, string $localExport): array
++        $fields['reporting'] = self::reportingFields($active, $report);
++        return $fields;
++    }
++
++    private static function store(Package $package, array $fields, string $localExport): array
+@@ -324,5 +414,12 @@
+-            [$expectedKey, $expectedValue] = $fields['expected'];
+-            unset($fields['expected']);
+-            self::writeAcf($postId, $fields);
+-            self::guardWrite();
+-            update_field($expectedKey, wp_slash($expectedValue), $postId);
++            $reporting = $fields['reporting'];
++            unset($fields['reporting']);
++            self::writeAcf($postId, $fields);
++            foreach ($reporting as $name => [$key, $value]) {
++                self::guardWrite();
++                update_field($key, wp_slash($value), $postId);
++                self::guardWrite();
++                if (get_post_meta($postId, $name, true) !== $value
++                    || get_post_meta($postId, '_' . $name, true) !== $key) {
++                    throw new Rejection('WordPress could not save a reporting field. No draft was saved.');
++                }
++            }
+@@ -354,3 +451,5 @@
+-            // Verify both ACF rows alongside the other draft fields before completion.
+-            $meta['expected'] = $expectedValue;
+-            $meta['_expected'] = $expectedKey;
++            // Include both ACF rows in the final database readback, after all media hooks.
++            foreach ($reporting as $name => [$key, $value]) {
++                $meta[$name] = $value;
++                $meta['_' . $name] = $key;
++            }

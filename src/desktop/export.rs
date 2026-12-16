@@ -9,15 +9,55 @@ use std::{
 use eframe::egui;
 use gydt_results_compiler::{
     ConflictSnapshot, Contact, ExportRequest, OpusSource, PreparedExport, Profile, Spectrum,
-    WriteError, WriteSuccess, prepare_profile_export_with_media,
+    DailySample, Reporting, WriteError, WriteSuccess, prepare_daily_samples, prepare_reporting_export,
 };
-use jiff::{Timestamp, civil::Date};
+use jiff::{Timestamp, civil::Date, tz::TimeZone};
 
 use super::{
     archive,
     model::{Channel, Draft, Result, SpectrumChoice, digest, filename_stem},
     store::History,
 };
+
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+pub(super) enum Mode {
+    #[default]
+    Combined,
+    WordPress,
+    Bccsu,
+}
+
+impl Mode {
+    pub(super) const fn label(self) -> &'static str {
+        match self {
+            Self::Combined => "WordPress Results ZIP and add to BCCSU CSV",
+            Self::WordPress => "WordPress export only",
+            Self::Bccsu => "BCCSU export only",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Click {
+    pub(super) day: Date,
+    instant: Timestamp,
+    zone: TimeZone,
+}
+
+impl Click {
+    pub(super) fn now() -> Result<Self> {
+        let instant = Timestamp::now();
+        Ok(Self {
+            day: instant.to_zoned(TimeZone::get("America/Vancouver")?).date(),
+            instant,
+            zone: TimeZone::try_system()?,
+        })
+    }
+
+    fn local(&self) -> String {
+        self.instant.to_zoned(self.zone.clone()).strftime("%Y-%m-%dT%H:%M:%S%:z").to_string()
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct Selection {
@@ -43,6 +83,8 @@ impl Job {
 }
 
 pub(super) struct Destination {
+    pub(super) mode: Mode,
+    pub(super) click: Click,
     pub(super) folder: PathBuf,
     pub(super) app_data: Option<PathBuf>,
     pub(super) use_webp: bool,
@@ -50,8 +92,14 @@ pub(super) struct Destination {
 }
 
 pub(super) struct Plan {
+    pub(super) click: Click,
+    pub(super) wordpress: bool,
+    pub(super) preparation_error: Option<String>,
+    pub(super) daily: Option<Vec<DailySample>>,
+    pub(super) daily_result: Option<Result<Vec<PathBuf>>>,
     pub(super) approved: ConflictSnapshot,
     output: PreparedExport,
+    retained: Vec<(PathBuf, String)>,
     app_data: Option<PathBuf>,
     drafts: Vec<Draft>,
     pub(super) attachments: Vec<String>,
@@ -64,13 +112,14 @@ pub(super) struct Prepared {
 }
 
 pub(super) enum Event {
+    Packaged(Result<PathBuf>),
     Prepared(Job, Vec<Draft>, Result<Prepared>),
     Written(
         Job,
         Box<Plan>,
         std::result::Result<WriteSuccess, WriteError>,
     ),
-    Repeat(Selection, Vec<String>),
+    Repeat(Job, Box<Plan>, Vec<String>),
     Blocked(String),
 }
 
@@ -139,18 +188,25 @@ impl Worker {
         })
     }
 
+    pub(super) fn package(&mut self, ctx: &egui::Context, folder: PathBuf, day: Date) -> Result<()> {
+        self.run(ctx, move || Event::Packaged(super::bccsu::package(&folder, day)))
+    }
+
     pub(super) fn write(
         &mut self,
         ctx: &egui::Context,
         job: Job,
-        plan: Box<Plan>,
+        mut plan: Box<Plan>,
         profile: Arc<Profile>,
         reporting_day: Date,
     ) -> Result<()> {
         self.run(ctx, move || {
+            if !plan.approved.directory_unchanged() || plan.click.day != reporting_day {
+                return Event::Blocked("The export day or folder changed. Start Export again.".into());
+            }
             match check_existing(&plan, &profile) {
                 Ok(found) if found.is_empty() || job.selection.confirmed => {}
-                Ok(titles) => return Event::Repeat(job.selection, titles),
+                Ok(titles) => return Event::Repeat(job, plan, titles),
                 Err(error) => return Event::Blocked(error.to_string()),
             }
             let written = plan.write_checked(|| {
@@ -161,6 +217,17 @@ impl Worker {
                 }
                 Ok(())
             });
+            if !matches!(&written, Err(WriteError::Conflicts(_)))
+                && let Some(samples) = &plan.daily
+            {
+                plan.daily_result = Some(if plan.approved.directory_unchanged() {
+                    super::bccsu::publish(
+                        plan.folder(), reporting_day, &plan.click.local(), samples, job.selection.confirmed,
+                    )
+                } else {
+                    Err("The export folder changed. Review the destination.".into())
+                });
+            }
             Event::Written(job, plan, written)
         })
     }
@@ -197,20 +264,39 @@ impl Plan {
         &self,
         before_publish: impl FnOnce() -> io::Result<()>,
     ) -> std::result::Result<WriteSuccess, WriteError> {
-        if let Some(app_data) = &self.app_data {
+        if !self.wordpress || self.preparation_error.is_some() {
+            return Ok(WriteSuccess { written: Vec::new(), cleanup_warning: None });
+        }
+        let check = || {
+            before_publish()?;
+            for (path, hash) in &self.retained {
+                let bytes = archive::read_file(path, 5 * 1024 * 1024, "previous export")
+                    .map_err(io::Error::other)?;
+                if digest(&bytes) != *hash {
+                    return Err(io::Error::other("A completed output changed. Review it and start Export again."));
+                }
+            }
+            Ok(())
+        };
+        let mut success = if self.output.filenames().len() == 0 {
+            check().map_err(|error| WriteError::Prepare { path: self.folder().to_owned(), error })?;
+            Ok(WriteSuccess { written: Vec::new(), cleanup_warning: None })
+        } else if let Some(app_data) = &self.app_data {
             self.output.write_with_local_staging_checked(
                 self.folder(),
                 Some(&self.approved),
                 app_data,
-                before_publish,
+                check,
             )
         } else {
-            before_publish().map_err(|error| WriteError::Prepare {
+            check().map_err(|error| WriteError::Prepare {
                 path: self.folder().to_owned(),
                 error,
             })?;
             self.output.write(self.folder(), Some(&self.approved))
-        }
+        }?;
+        success.written.extend(self.retained.iter().map(|(path, _)| path.clone()));
+        Ok(success)
     }
 }
 
@@ -226,7 +312,7 @@ pub(super) fn batch_recipient<'a>(
         let candidate = (draft.channel, address);
         if *recipient.get_or_insert(candidate) != candidate {
             return Err(
-                "Selected samples have different contact details. Select WordPress only or export the samples separately.",
+                "Selected samples have different contact details. Select Skip client draft or export the samples separately.",
             );
         }
     }
@@ -246,6 +332,8 @@ pub(super) fn prepare(
         selection,
         drafts,
         &Destination {
+            mode: Mode::WordPress,
+            click: Click::now()?,
             folder: folder.to_owned(),
             app_data: None,
             opus_folder: opus_folder.map(Path::to_owned),
@@ -266,11 +354,6 @@ fn prepare_at(
     let folder = destination.folder.as_path();
     let app_data = destination.app_data.as_deref();
     let opus_folder = destination.opus_folder.as_deref();
-    let recipient = if selection.wordpress_only {
-        None
-    } else {
-        batch_recipient(&*drafts)?
-    };
     let mut samples = drafts
         .iter()
         .enumerate()
@@ -289,9 +372,6 @@ fn prepare_at(
         .filter(|_| selection.confirmed)
         .map(|draft| draft.id)
         .collect();
-    let contact = recipient.map_or(Contact::WordPressOnly, |(channel, address)| {
-        channel.contact(address)
-    });
     let spectra = drafts
         .iter()
         .map(|draft| match &draft.spectrum {
@@ -320,47 +400,99 @@ fn prepare_at(
         .filter(|_| spectra.iter().any(|s| matches!(s, Spectrum::Settings)))
         .map(|source| OpusSource::new(source, folder))
         .transpose()?;
-    let output = prepare_profile_export_with_media(
-        &mut samples,
-        profile,
-        ExportRequest {
-            contact,
-            exported_at: Timestamp::now(),
-            history: &history,
-            confirmed_reexports: &confirmed_reexports,
-        },
-        opus.as_ref(),
-        &spectra,
-        &|index| {
-            drafts
-                .get(index)
-                .ok_or(gydt_results_compiler::ExportError::InvalidField {
-                    field: "selection",
-                    reason: "The photo selection changed. Review this batch.",
-                })?
-                .photo
-                .as_ref()
-                .map(|copy| {
-                    let photo = copy.prepare()?;
-                    if destination.use_webp {
-                        photo.into_webp()
-                    } else {
-                        Ok(photo)
-                    }
-                })
-                .transpose()
-        },
-    )?;
+    let reports = drafts.iter().map(|draft| {
+        Reporting::new(draft.intake, destination.click.instant, destination.click.zone.clone())
+    }).collect::<Vec<_>>();
+    let request = ExportRequest {
+        contact: Contact::WordPressOnly,
+        exported_at: Timestamp::now(),
+        history: &history,
+        confirmed_reexports: &confirmed_reexports,
+    };
+    let daily = (destination.mode != Mode::WordPress).then(|| {
+        prepare_daily_samples(&samples, profile, request, opus.as_ref(), &spectra, &reports)
+    }).transpose()?;
+    let wordpress = destination.mode != Mode::Bccsu;
+    let mut preparation_error = None;
+    let prepared = wordpress.then(|| -> Result<_> {
+        let recipient = if selection.wordpress_only { None } else { batch_recipient(&*drafts)? };
+        let contact = recipient.map_or(Contact::WordPressOnly, |(channel, address)| {
+            channel.contact(address)
+        });
+        // Never ask the instrument for a second snapshot in combined mode.
+        // Retain the source handle for the existing destination identity guard.
+        let frozen: Option<Vec<_>> = daily.as_ref().map(|batch| batch.iter().map(|sample| {
+            match &sample.spectrum {
+                Some((name, bytes)) => Spectrum::Original { name, bytes },
+                None => Spectrum::Omit,
+            }
+        }).collect());
+        let mut output = prepare_reporting_export(
+            &mut samples,
+            profile,
+            ExportRequest { contact, ..request },
+            opus.as_ref(),
+            frozen.as_deref().unwrap_or(&spectra),
+            &|index| {
+                drafts.get(index)
+                    .ok_or(gydt_results_compiler::ExportError::InvalidField {
+                        field: "selection",
+                        reason: "The photo selection changed. Review this batch.",
+                    })?
+                    .photo.as_ref().map(|copy| {
+                        let photo = copy.prepare()?;
+                        if destination.use_webp { photo.into_webp() } else { Ok(photo) }
+                    }).transpose()
+            },
+            &reports,
+        )?;
+        let summary = attachment_summary(drafts, &output);
+        let mut retained = Vec::new();
+        if daily.is_some() {
+            output.skip_published(|name, bytes| {
+                let path = folder.join(name);
+                let Ok(prior) = archive::read_file(&path, 5 * 1024 * 1024, "existing export") else {
+                    return false;
+                };
+                let hash = digest(&prior);
+                let same = if name.ends_with(".zip") {
+                    archive::same_result(prior, bytes).unwrap_or(false)
+                } else {
+                    prior == bytes
+                };
+                if same {
+                    retained.push((path, hash));
+                }
+                same
+            });
+        }
+        let approved = if let Some(app_data) = app_data {
+            output.inspect_with_local_staging(folder, app_data)
+        } else {
+            output.inspect_folder(folder)
+        }.map_err(|e| write_error(&e))?;
+        Ok((output, approved, summary, retained))
+    });
+    let (output, approved, (attachments, review_spectra), retained) = match prepared {
+        Some(Ok(pair)) => pair,
+        Some(Err(error)) if daily.is_none() => return Err(error),
+        other => {
+            preparation_error = other.and_then(std::result::Result::err).map(|e| e.to_string());
+            let output = PreparedExport::empty();
+            let approved = output.inspect_folder(folder)?;
+            (output, approved, (Vec::new(), false), Vec::new())
+        }
+    };
     for (draft, sample) in drafts.iter_mut().zip(samples) {
         draft.code_word = sample.code_word;
     }
-    let approved = if let Some(app_data) = app_data {
-        output.inspect_with_local_staging(folder, app_data)?
-    } else {
-        output.inspect_folder(folder)?
-    };
-    let (attachments, review_spectra) = attachment_summary(drafts, &output);
     let plan = Plan {
+        retained,
+        click: destination.click.clone(),
+        wordpress,
+        preparation_error,
+        daily,
+        daily_result: None,
         attachments,
         review_spectra,
         approved,
@@ -407,6 +539,16 @@ fn attachment_summary(drafts: &[Draft], output: &PreparedExport) -> (Vec<String>
 
 fn check_existing(plan: &Plan, profile: &Profile) -> Result<Vec<String>> {
     let mut same_sample = Vec::new();
+    if plan.daily.is_some()
+        && let Ok(ids) = super::bccsu::recorded_ids(plan.folder(), plan.click.day)
+    {
+        same_sample.extend(plan.drafts.iter()
+            .filter(|draft| ids.contains(&draft.id))
+            .map(|draft| draft.title.clone()));
+    }
+    if !plan.wordpress {
+        return Ok(same_sample);
+    }
     for filename in plan.approved.filenames().filter(|name| {
         Path::new(name)
             .extension()
@@ -423,7 +565,7 @@ fn check_existing(plan: &Plan, profile: &Profile) -> Result<Vec<String>> {
             if matches_title && existing_id != draft.id {
                 return Err(format!("Sample number {} has already been used.", draft.title).into());
             }
-            if existing_id == draft.id {
+            if existing_id == draft.id && !same_sample.contains(&draft.title) {
                 same_sample.push(draft.title.clone());
             }
         }

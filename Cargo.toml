@@ -5,13 +5,14 @@ edition = "2024"
 rust-version = "1.100.1"
 
 [dependencies]
+csv = "1.4.0"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "webp"] }
 oxiarc-jpeg = { version = "=0.4.2", default-features = false, features = ["arithmetic"] }
 base64 = "0.23.1"
 gamut-core = "2.0.1"
 gamut-jpeg = "0.1.0"
 getrandom = { version = "0.4.4", features = ["std"] }
-jiff = { version = "1.1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-bundle-always"] }
 quoted_printable = "0.5.2"
 roxmltree = "0.21.3"
 same-file = "1.0.6"

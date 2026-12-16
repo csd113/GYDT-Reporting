@@ -319,6 +319,8 @@ pub(super) struct ArchivedSpectrum {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(super) struct Draft {
+    #[serde(default)]
+    pub(super) intake: gydt_results_compiler::Intake,
     pub(super) id: Uuid,
     pub(super) title: String,
     pub(super) suggested_title: Option<String>,
@@ -359,6 +361,7 @@ pub(super) struct Draft {
 impl Draft {
     pub(super) fn fresh(site: Site, day: Date) -> Result<Self> {
         Ok(Self {
+            intake: gydt_results_compiler::Intake::default(),
             id: gydt_results_compiler::new_sample_id()?,
             title: String::new(),
             suggested_title: None,
@@ -404,6 +407,7 @@ impl Draft {
         (self.suggested_title.is_none() && !self.title.trim().is_empty())
             || (self.collection_date != self.analysis_date
                 && valid_date(&self.collection_date).is_some())
+            || self.intake != gydt_results_compiler::Intake::default()
             || self.expected.is_some()
             || self.rows.iter().any(|row| row.substance.is_some())
             || !self.colour.is_empty()
@@ -451,7 +455,6 @@ impl Draft {
         for value in [
             &mut self.title,
             &mut self.code_word,
-            &mut self.notes,
             &mut self.sold_as_other,
             &mut self.colour_other,
             &mut self.texture_other,
@@ -522,7 +525,9 @@ impl Draft {
                 lysergamide,
             },
             code_word: self.code_word.clone(),
-            notes: optional_text(&self.notes),
+            // Preserve multiline content for the quoted CSV. The Results
+            // validator still normalizes its own copy for the ACF text field.
+            notes: (!self.notes.trim().is_empty()).then(|| self.notes.trim().to_owned()),
             photo: None,
         })
     }

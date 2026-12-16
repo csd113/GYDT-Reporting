@@ -251,8 +251,14 @@ impl App {
             // The dialog draws the backdrop. Keep the underlying form legible.
             ui.visuals_mut().disabled_alpha = 1.0;
         }
+        let compact = ui.available_width() < 800.0;
         self.title_bar(ui);
         if !self.show_settings {
+            if compact {
+                band(ui, 36.0, TITLE, Rule::Bottom, vec2(INSET, 2.0), |ui| {
+                    self.package_button(ui);
+                });
+            }
             ui.add_enabled_ui(!self.worker.busy() && self.dialog.is_none(), |ui| {
                 self.top(ui);
             });
@@ -401,6 +407,7 @@ impl App {
                                     &self.profile,
                                     source_label.as_deref(),
                                     webcam,
+                                    self.mode,
                                 )
                             })
                             .inner
@@ -467,7 +474,20 @@ impl App {
         }
     }
 
+    fn package_button(&mut self, ui: &mut Ui) {
+        let clicked = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_enabled(
+                self.dialog.is_none() && !self.worker.busy(),
+                outline_button("Package BCCSU Data"),
+            ).clicked()
+        }).inner;
+        if clicked {
+            self.package_bccsu();
+        }
+    }
+
     fn title_bar(&mut self, ui: &mut Ui) {
+        let compact = ui.available_width() < 800.0;
         let inset = if cfg!(target_os = "macos") {
             82.0
         } else {
@@ -498,7 +518,17 @@ impl App {
                         ui.spacing_mut().item_spacing.x = 12.0;
                         ui.add(Image::new(&self.orbit).fit_to_exact_size(vec2(32.0, 32.0)));
                         ui.label(bold(APP_NAME, 20.0));
-                        self.updates.show(ui);
+                        let space = ui.available_width();
+                        if self.show_settings || compact {
+                            self.updates.show(ui);
+                        } else {
+                            ui.allocate_ui_with_layout(
+                                vec2((space - 184.0).max(1.0), 32.0),
+                                Layout::left_to_right(Align::Center),
+                                |ui| self.updates.show(ui),
+                            );
+                            self.package_button(ui);
+                        }
                     },
                 );
             },
@@ -571,7 +601,7 @@ impl App {
         });
     }
 
-    fn footer(&self, ui: &mut Ui, enabled: bool) -> bool {
+    fn footer(&mut self, ui: &mut Ui, enabled: bool) -> bool {
         band(
             ui,
             FOOTER_HEIGHT,
@@ -586,6 +616,7 @@ impl App {
                 let mut export = false;
                 ui.add_enabled_ui(enabled, |ui| {
                     let tab = self.active.and_then(|index| self.tabs.get(index));
+                    let repeat = tab.is_some_and(|tab| self.reexport(tab));
                     let (status, gap) = footer_columns(ui.available_width());
                     column_pair(ui, status, gap, |ui, left| {
                         if left {
@@ -598,7 +629,7 @@ impl App {
                                 ui.label(bold("Missing data", 12.0).color(INVALID));
                             }
                         } else {
-                            export = self.footer_controls(ui, tab);
+                            export = Self::footer_controls(ui, tab.is_some(), repeat, &mut self.mode);
                         }
                     });
                 });
@@ -607,25 +638,18 @@ impl App {
         )
     }
 
-    fn footer_controls(&self, ui: &mut Ui, tab: Option<&Tab>) -> bool {
+    fn footer_controls(ui: &mut Ui, enabled: bool, repeat: bool, mode: &mut export::Mode) -> bool {
         let width = ui.available_width();
         ui.allocate_ui_with_layout(
             vec2(width, CONTROL_HEIGHT),
             Layout::left_to_right(Align::Center),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 16.0;
-                let format_width = (width - 102.0 - 170.0 - 32.0).max(0.0);
-                let label = ui.add_sized(
-                    [102.0, CONTROL_HEIGHT],
-                    egui::Label::new(bold("Export format", 14.0)),
-                );
-                export_format(ui, format_width).labelled_by(label.id);
-                let title = if tab.is_some_and(|tab| self.reexport(tab)) {
-                    "Re-export"
-                } else {
-                    "Export"
-                };
-                primary_button(ui, title, 170.0, tab.is_some()).clicked()
+                let button_width = (width - 380.0).clamp(104.0, 170.0);
+                let format_width = (width - button_width - 16.0).max(1.0);
+                export_format(ui, format_width, mode);
+                let title = if repeat { "Re-export" } else { "Export" };
+                primary_button(ui, title, button_width, enabled).clicked()
             },
         )
         .inner
@@ -824,20 +848,15 @@ fn folder_name(folder: Option<&Path>) -> String {
     )
 }
 
-fn export_format(ui: &mut Ui, width: f32) -> Response {
-    combo(
-        ui,
-        "export-format",
-        "WordPress Results ZIP",
-        width,
-        false,
-        |ui| {
-            if ui.selectable_label(true, "WordPress Results ZIP").clicked() {
-                ui.close();
-            }
-            ui.add_enabled(false, Button::new("BCCSCU (In Development)").frame(false));
-        },
-    )
+fn export_format(ui: &mut Ui, width: f32, mode: &mut export::Mode) -> Response {
+    use export::Mode;
+    let current = mode.label();
+    combo(ui, "export-format", current, width, false, |ui| {
+        ui.set_min_width(340.0);
+        for choice in [Mode::Combined, Mode::WordPress, Mode::Bccsu] {
+            select(ui, mode, choice, choice.label());
+        }
+    }).on_hover_text(current)
 }
 
 fn export_progress(ui: &mut Ui) {
@@ -896,6 +915,7 @@ fn sample_form(
     profile: &Profile,
     contact_label: Option<&str>,
     webcam: bool,
+    mode: export::Mode,
 ) -> FormEdit {
     let before = tab.draft.clone();
     let tab_missing = tab.missing;
@@ -940,6 +960,7 @@ fn sample_form(
                         tab_missing,
                         folder_chosen,
                         provisional,
+                        mode,
                     );
                 } else {
                     photo = right_column(
@@ -1096,6 +1117,7 @@ fn left_column(
     missing: bool,
     folder_chosen: bool,
     provisional: bool,
+    mode: export::Mode,
 ) {
     ui.spacing_mut().item_spacing.y = 12.0;
     field_group(ui, "Submission number", "(required)", |ui| {
@@ -1123,7 +1145,8 @@ fn left_column(
             )
         })
     });
-    if let Some((zip, client_draft)) = export::preview(draft)
+    if mode != export::Mode::Bccsu
+        && let Some((zip, client_draft)) = export::preview(draft)
         && (client_draft.is_some()
             || zip.strip_suffix(".zip") != Some(super::model::flat_text(&draft.title).as_str()))
     {
@@ -1319,6 +1342,10 @@ fn right_column(
         &mut draft.site,
         profile,
     );
+    ui.horizontal_wrapped(|ui| {
+        ui.radio_value(&mut draft.intake.mail_in, false, "At location");
+        ui.radio_value(&mut draft.intake.mail_in, true, "Mail-in");
+    });
     purchase_city_field(ui, draft);
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 8.0;
@@ -1326,6 +1353,31 @@ fn right_column(
         strips(ui, &mut draft.strips);
     });
     use_and_effects(ui, draft);
+    ui.collapsing("Advanced", |ui| {
+        use gydt_results_compiler::Lab;
+        let intake = &mut draft.intake;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Alert recommended");
+            ui.radio_value(&mut intake.alert_recommended, false, "No");
+            ui.radio_value(&mut intake.alert_recommended, true, "Yes");
+        });
+        let mut saved = intake.confirmatory_lab != Lab::None;
+        if ui.checkbox(&mut saved, "Saved for confirmatory").changed() {
+            intake.confirmatory_lab = if saved { Lab::Substance } else { Lab::None };
+        }
+        if saved {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Confirmatory lab");
+                ui.radio_value(&mut intake.confirmatory_lab, Lab::Substance, "Substance");
+                ui.radio_value(&mut intake.confirmatory_lab, Lab::Das, "DAS");
+            });
+        }
+        ui.checkbox(&mut intake.flag_for_review, "Flag for review");
+        if draft.effects == Some(true) {
+            ui.add_enabled(false, Button::new("Adverse-event category ▾"))
+                .on_disabled_hover_text("Category choices are pending.");
+        }
+    });
     field_group(ui, "Sample notes", "(optional)", |ui| {
         ui.add_sized(
             [ui.available_width(), 64.0],
@@ -1885,7 +1937,7 @@ fn use_and_effects(ui: &mut Ui, draft: &mut Draft) {
                 answer(ui, "Has this sample been used?", &mut draft.used);
             },
             |ui| {
-                answer(ui, "Unexpected effects?", &mut draft.effects);
+                answer(ui, "Adverse events?", &mut draft.effects);
             },
         );
         hint(ui, "Select the same answer again to clear it.");
@@ -2519,6 +2571,7 @@ fn settings_sections(
                 "Default export folder",
                 settings.draft.folder.as_deref(),
             );
+            hint(ui, "BCCSU requires an exact .0 file for each submission.");
             ui.checkbox(
                 &mut settings.draft.attach_opus,
                 "Attach OPUS spectrum to exports",
@@ -2531,7 +2584,7 @@ fn settings_sections(
             if settings.draft.attach_opus {
                 hint(
                     ui,
-                    "WordPress uploads with OPUS require the production importer v1.0.4 or newer.",
+                    "Use the matching WordPress importer for Results ZIPs.",
                 );
             }
             #[cfg(target_os = "windows")]
@@ -2662,7 +2715,7 @@ fn completion_view(
         ScrollArea::vertical().max_height(250.0).show(ui, |ui| {
             for file in &completion.files {
                 if let Some(name) = file.file_name() {
-                    ui.label(name.to_string_lossy());
+                    ui.label(file.strip_prefix(&completion.folder).unwrap_or_else(|_| Path::new(name)).display().to_string());
                 }
             }
         });
@@ -2693,6 +2746,8 @@ enum ModalAction {
     Dismiss,
     DiscardTab,
     Folder,
+    PackageFolder,
+    Package,
     Photo,
     #[cfg(target_os = "windows")]
     StartWebcam,
@@ -2706,6 +2761,7 @@ enum ModalAction {
     Remove,
     Repeat,
     Overwrite,
+    Retry,
     Export,
 }
 
@@ -2764,10 +2820,27 @@ impl App {
                 }
             }
             ModalAction::Folder => self.choose_folder(false),
+            ModalAction::PackageFolder => {
+                if let Dialog::Package(day, folder) = dialog {
+                    let mut chooser = rfd::FileDialog::new().set_title("Choose the day's export folder");
+                    if let Some(path) = &folder {
+                        chooser = chooser.set_directory(path);
+                    }
+                    self.dialog = Some(Dialog::Package(day, chooser.pick_folder().or(folder)));
+                }
+            }
+            ModalAction::Package => {
+                if let Dialog::Package(date, Some(folder)) = dialog
+                    && let Some(day) = valid_date(&date)
+                    && let Err(error) = self.worker.package(ctx, folder, day)
+                {
+                    self.notice("Can't package BCCSU data", error.to_string());
+                }
+            }
             ModalAction::WordPressOnly => {
                 if let Dialog::ContactUnavailable(mut selection) = dialog {
                     selection.wordpress_only = true;
-                    self.begin_export(ctx, selection);
+                    self.resume_export(ctx, selection);
                 }
             }
             ModalAction::Photo => {
@@ -2809,9 +2882,21 @@ impl App {
                 }
             }
             ModalAction::Repeat => {
-                if let Dialog::Repeat(mut selection, _) = dialog {
-                    selection.confirmed = true;
-                    self.begin_export(ctx, selection);
+                match dialog {
+                    Dialog::Repeat(mut selection, _) => {
+                        selection.confirmed = true;
+                        self.resume_export(ctx, selection);
+                    }
+                    Dialog::ConfirmPrepared(mut job, plan, _) => {
+                        job.selection.confirmed = true;
+                        self.show_overwrite_or_write(ctx, job, plan);
+                    }
+                    _ => {}
+                }
+            }
+            ModalAction::Retry => {
+                if let Dialog::Partial(job, plan, _) = dialog {
+                    self.write_plan(ctx, job, plan);
                 }
             }
             ModalAction::Overwrite => {
@@ -2838,6 +2923,25 @@ impl App {
     fn dialog_contents(&self, ui: &mut Ui, dialog: &mut Dialog) -> ModalAction {
         match dialog {
             Dialog::DiscardTab(request) => self.discard_tab_contents(ui, request),
+            Dialog::Package(date, folder) => {
+                modal_title(ui, "Package BCCSU Data");
+                ui.label("Choose the export folder containing bccsu-export-data. The ZIP stays on this computer.");
+                let invalid = valid_date(date).is_none();
+                field(ui, "Vancouver export day", "", date, invalid, "YYYY-MM-DD");
+                if let Some(path) = folder {
+                    path_label(ui, path);
+                }
+                if ui.button("Choose day folder…").clicked() {
+                    return ModalAction::PackageFolder;
+                }
+                if invalid || folder.is_none() {
+                    if ui.button("Cancel").clicked() {
+                        return ModalAction::Dismiss;
+                    }
+                    return ModalAction::Keep;
+                }
+                dialog_buttons(ui, "Cancel", "Package", ModalAction::Package)
+            }
             Dialog::ExportFolder => {
                 modal_title(ui, "Choose today’s export folder");
                 ui.label("Select where to save today’s exports. Your prior folder won’t be used unless you pick it again. You can keep entering samples if you cancel.");
@@ -2892,19 +2996,30 @@ impl App {
             Dialog::ContactUnavailable(_) => {
                 modal_title(ui, "The visit contact is unavailable");
                 ui.label("Return to the first sample if it’s still open, or enter separate contact details. You can also export the Results ZIP without a client draft.");
-                dialog_buttons(ui, "Back", "WordPress only", ModalAction::WordPressOnly)
+                dialog_buttons(ui, "Back", "Skip draft", ModalAction::WordPressOnly)
             }
             Dialog::Batch(selected, wordpress_only) => {
                 self.batch_picker(ui, selected, wordpress_only)
             }
-            Dialog::Repeat(_, names) => {
+            Dialog::Repeat(_, names) | Dialog::ConfirmPrepared(_, _, names) => {
                 modal_title(ui, "Re-export");
+                if self.mode != export::Mode::WordPress {
+                    ui.label("Confirm to correct changed BCCSU results for these sample IDs. Unchanged rows keep their original visit time.");
+                }
                 ScrollArea::vertical().max_height(230.0).show(ui, |ui| {
                     for title in names {
                         ui.label(format!("Sample number {title} has already been used."));
                     }
                 });
                 dialog_buttons(ui, "Cancel", "Re-export", ModalAction::Repeat)
+            }
+            Dialog::Partial(_, plan, message) => {
+                modal_title(ui, "Export incomplete");
+                ScrollArea::vertical().max_height(230.0).show(ui, |ui| {
+                    ui.label(message.as_str());
+                });
+                ui.label(if plan.wordpress { "Retry WordPress only" } else { "Retry BCCSU only" });
+                dialog_buttons(ui, "Close", "Retry", ModalAction::Retry)
             }
             Dialog::Overwrite(_, plan) => review_export(ui, plan),
             Dialog::Notice(title, error) => {
@@ -2968,7 +3083,10 @@ impl App {
                 );
             }
         });
-        ui.checkbox(wordpress_only, "WordPress only");
+        ui.label(self.mode.label());
+        if self.mode != export::Mode::Bccsu {
+            ui.checkbox(wordpress_only, "Skip client draft");
+        }
         let tabs = selected_tabs(&self.tabs, selected);
         let first = tabs
             .first()
@@ -2980,7 +3098,7 @@ impl App {
             confirmed: false,
         };
         let drafts = self.export_drafts(&selection);
-        let recipient = if *wordpress_only {
+        let recipient = if *wordpress_only || self.mode == export::Mode::Bccsu {
             Ok(None)
         } else {
             drafts
@@ -3039,6 +3157,7 @@ fn selected_tabs(tabs: &[Tab], selected: &[bool]) -> Vec<u64> {
 const fn dialog_key(dialog: &Dialog) -> &'static str {
     match dialog {
         Dialog::ExportFolder => "missing export folder",
+        Dialog::Package(..) => "package BCCSU day",
         Dialog::DiscardTab(_) => "discard sample warning",
         Dialog::PhotoPrompt => "photo reminder",
         Dialog::ReplacePhoto(..) => "replace photo",
@@ -3047,8 +3166,9 @@ const fn dialog_key(dialog: &Dialog) -> &'static str {
         #[cfg(target_os = "windows")]
         Dialog::Webcam(_) => "webcam preview",
         Dialog::Batch(..) => "sample selection",
-        Dialog::Repeat(..) => "re-export warning",
+        Dialog::Repeat(..) | Dialog::ConfirmPrepared(..) => "re-export warning",
         Dialog::Overwrite(..) => "overwrite warning",
+        Dialog::Partial(..) => "retry incomplete destination",
         Dialog::Notice(..) => "error notice",
     }
 }
