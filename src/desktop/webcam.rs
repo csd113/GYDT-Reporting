@@ -206,9 +206,6 @@ fn frame(pipe: &mut impl Read) -> io::Result<Frame> {
 
 #[cfg(target_env = "msvc")]
 fn camera_child(settings: &Path, request: Request<'_>) -> io::Result<Child> {
-    if matches!(request, Request::Preview(Some(""))) {
-        return Err(invalid());
-    }
     let helper = super::camera_helper::prepare(settings)?;
     let system = winsafe::GetSystemDirectory().map_err(io::Error::other)?;
     let mut command = std::process::Command::new(&helper.path);
@@ -242,7 +239,11 @@ fn camera_child(_settings: &Path, _request: Request<'_>) -> io::Result<Child> {
 
 impl Broker {
     fn start(settings: &Path, request: Request<'_>) -> io::Result<Self> {
-        let stream = matches!(request, Request::Preview(_));
+        let stream = match request {
+            Request::List => false,
+            Request::Preview(Some("")) => return Err(invalid()),
+            Request::Preview(_) => true,
+        };
         let mut child = camera_child(settings, request)?;
         let mailbox = Arc::new(Mutex::new(Mailbox::default()));
         let mut output = child.stdout.take().ok_or_else(invalid)?;
@@ -611,7 +612,7 @@ impl Preview {
             ui.weak(format!("{} x {} pixels", captured.width, captured.height));
         }
         if let Some(texture) = &self.texture {
-            let mut size = texture.size_vec2();
+            let mut size = texture.resolution_vec2();
             size *= (ui.available_width() / size.x).min(156.0 / size.y);
             ui.image((texture.id(), size));
         }
@@ -699,7 +700,7 @@ mod tests {
                 bgra: std::sync::Arc::new([85, 100, 120, 255].repeat(width * height)),
                 at: Instant::now(),
             };
-            assert_eq!(frame.image().size, texture_size);
+            assert_eq!(frame.image().resolution(), texture_size);
             let photo = frame.photo()?;
             let captured = photo.bytes()?;
             let jpeg_dimensions = |bytes: &[u8]| {

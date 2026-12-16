@@ -243,7 +243,9 @@ fn sync(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     File::open(dir)?.sync_all()?;
     #[cfg(not(unix))]
-    let _ = dir;
+    if !dir.symlink_metadata()?.is_dir() {
+        return Err(io::Error::other("The BCCSU staging directory changed."));
+    }
     Ok(())
 }
 
