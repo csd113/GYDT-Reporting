@@ -41,7 +41,7 @@ $cargoHome = if ($env:CARGO_HOME) {
 }
 $privateRoots = @($root, $profile, $cargoHome)
 $remaps = @()
-# Rust remaps do not cover __FILE__ in C dependencies (including AWS-LC).
+# Rust remaps do not cover __FILE__ in AWS-LC error messages.
 # clang-cl targets the same MSVC ABI and supports file-prefix maps.
 $clang = (Get-Command clang-cl.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 $nativeMaps = @()
@@ -61,8 +61,8 @@ $remaps += '--remap-path-scope=object'
 
 # Cargo's encoded form preserves spaces in a Windows home or workspace path.
 # Apply the remaps to dependencies as well as the app.
-$originalCC = $env:CC_x86_64_pc_windows_msvc
-$originalFlags = $env:CFLAGS_x86_64_pc_windows_msvc
+$originalCC = $env:AWS_LC_SYS_CC
+$originalFlags = $env:AWS_LC_SYS_CFLAGS
 $originalEscaping = $env:CC_SHELL_ESCAPED_FLAGS
 $originalEncoded = $env:CARGO_ENCODED_RUSTFLAGS
 $existing = if ($null -ne $originalEncoded) {
@@ -75,14 +75,14 @@ $existing = if ($null -ne $originalEncoded) {
 $env:CARGO_ENCODED_RUSTFLAGS = (@($existing | Where-Object { $_ }) + $remaps) -join [char]31
 Push-Location -LiteralPath $root
 try {
-    $env:CC_x86_64_pc_windows_msvc = $clang
+    $env:AWS_LC_SYS_CC = $clang
     $env:CC_SHELL_ESCAPED_FLAGS = '1'
-    $env:CFLAGS_x86_64_pc_windows_msvc = (@($originalFlags) + $nativeMaps) -join ' '
+    $env:AWS_LC_SYS_CFLAGS = (@($originalFlags) + $nativeMaps) -join ' '
     cargo build --release --locked --no-default-features --target $triple --bin gydt-results-compiler --target-dir $target
     if ($LASTEXITCODE -ne 0) { throw 'The Windows build failed.' }
 } finally {
-    $env:CC_x86_64_pc_windows_msvc = $originalCC
-    $env:CFLAGS_x86_64_pc_windows_msvc = $originalFlags
+    $env:AWS_LC_SYS_CC = $originalCC
+    $env:AWS_LC_SYS_CFLAGS = $originalFlags
     $env:CC_SHELL_ESCAPED_FLAGS = $originalEscaping
     Pop-Location
     $env:CARGO_ENCODED_RUSTFLAGS = $originalEncoded
