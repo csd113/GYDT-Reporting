@@ -12,6 +12,12 @@ timestamp. The local visit time, Mail-in and advanced intake answers go
 only to BCCSU. Reopening a WordPress ZIP cannot restore those answers.
 Upgrade the importer before using WebP or automatic Expected matching.
 
+## Inside the app
+
+![GYDT Sample Reporting on macOS showing sample tabs, the result form, purchase city, a placeholder photo and the Export button](docs/images/sample-reporting.png)
+
+*GYDT Sample Reporting on macOS with a fictional sample.*
+
 ## Start the day
 
 1. Extract the download and open `GYDT Sample Reporting.exe` on Windows x64
