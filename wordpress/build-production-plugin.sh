@@ -15,7 +15,7 @@ actual=$(shasum -a 256 < "$baseline")
 [ "${actual%% *}" = "$expected" ] || die "The baseline is not the exact released production importer v1.0.2."
 
 out_dir=$(cd -P "$(dirname "$output")" && pwd)
-stage=$(mktemp -d "$out_dir/.gydt-plugin.XXXXXXXX")
+stage=$(mktemp -d "$out_dir/gydt-plugin-stage.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 trap 'exit 1' HUP INT TERM
 archive="$stage/candidate.zip"
@@ -23,7 +23,7 @@ plugin=gydt-sample-results-importer
 UNZIP= UNZIPOPT= unzip -q "$baseline" -d "$stage"
 (
     cd "$stage/$plugin"
-    for patch in 01-private-spectra 02-shared-uploads 03-canonical-jpg 04-version 05-updater 06-rollover-boundary 07-native-spectra 08-purchase-city 09-import-readiness 10-reconcile 11-import-cost 12-photos-expected; do
+    for patch in 01-private-spectra 02-shared-uploads 03-canonical-jpg 04-version 05-updater 06-rollover-boundary 07-native-spectra 08-purchase-city 09-import-readiness 10-reconcile 11-import-cost 12-photos-expected 13-immediate-publish; do
         git apply --unidiff-zero "$source_dir/production-patches/$patch.patch"
     done
     cp "$source_dir/production-patches/updater.php" updater.php

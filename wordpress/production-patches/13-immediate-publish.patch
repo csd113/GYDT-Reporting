@@ -1,0 +1,13 @@
+--- a/import.php
++++ b/import.php
+@@ -275,2 +275,3 @@
+-            'post_date' => $localExport,
+-            'post_date_gmt' => $package->exportedAt->format('Y-m-d H:i:s'),
++            'post_date' => current_time('mysql'),
++            // A floating draft date keeps WordPress set to Publish immediately.
++            'post_date_gmt' => '0000-00-00 00:00:00',
+@@ -285,0 +287 @@
++            '_gydt_exported_at' => $package->exportedAt->format(\DateTimeInterface::ATOM),
+@@ -342 +344 @@
+-                $spectrumId = Spectrum::attach($postId, $draft, $package, $media, $inserted);
++                $spectrumId = Spectrum::attach($postId, array_replace($draft, ['post_date' => $localExport]), $package, $media, $inserted);
