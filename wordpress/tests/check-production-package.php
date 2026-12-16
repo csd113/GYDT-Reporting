@@ -12,7 +12,7 @@ $plugin = $argv[1];
 require $plugin . '/contract.php';
 require $plugin . '/zip.php';
 
-foreach (['synthetic-legacy-jpg.zip' => false, 'synthetic-opus-and-jpg.zip' => true] as $name => $opus) {
+foreach (['synthetic-jpg.zip' => false, 'synthetic-opus-and-jpg.zip' => true] as $name => $opus) {
     $path = $argv[2] . '/' . $name;
     $archive = new Archive($path, Archive::MAX_ZIP);
     $package = Package::load($path, Archive::MAX_ZIP);
@@ -33,7 +33,7 @@ foreach (['synthetic-legacy-jpg.zip' => false, 'synthetic-opus-and-jpg.zip' => t
             throw new RuntimeException('The production importer did not preserve the exact OPUS name and bytes.');
         }
     } elseif ($package->spectrum !== null) {
-        throw new RuntimeException('An ordinary legacy ZIP acquired a spectrum.');
+        throw new RuntimeException('An ordinary ZIP acquired a spectrum.');
     }
 
     try {
@@ -43,4 +43,4 @@ foreach (['synthetic-legacy-jpg.zip' => false, 'synthetic-opus-and-jpg.zip' => t
     }
     throw new RuntimeException('The importer accepted a ZIP above the allowed upload size.');
 }
-echo "Production parser accepted the synthetic legacy and paired ZIPs with exact bytes.\n";
+echo "Production parser accepted both synthetic ZIPs with exact photo and spectrum bytes.\n";

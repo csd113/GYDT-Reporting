@@ -13,8 +13,8 @@ use uuid::{Uuid, Variant, Version};
 use zip::{CompressionMethod, System, ZipWriter, write::SimpleFileOptions};
 
 use crate::{
-    AdverseEvents, Catalogue, CollectionSite, Consumption, ExportError, OpusSource, Profile,
-    Reporting, Sample, Strips, Substance, draft, invalid, live_textures,
+    AdverseEvents, COLOURS, Catalogue, CollectionSite, Consumption, ExportError, OpusSource,
+    Profile, Reporting, SHAPES, Sample, Strips, Substance, draft, invalid, live_textures,
     opus::MAX_BATCH_OPUS_BYTES, sha256,
 };
 
@@ -33,61 +33,6 @@ fn remaining_zip_budget(available: usize, size: usize) -> Result<usize, ExportEr
         )
     })
 }
-const COLOURS: &[&str] = &[
-    "Black",
-    "Blue",
-    "Light Blue",
-    "Dark Blue",
-    "Brown",
-    "Light Brown",
-    "Dark Brown",
-    "Colourless",
-    "Green",
-    "Light Green",
-    "Dark Green",
-    "Grey",
-    "Light Grey",
-    "Dark Grey",
-    "Orange",
-    "Light Orange",
-    "Dark Orange",
-    "Pink",
-    "Light Pink",
-    "Dark Pink",
-    "Purple",
-    "Light Purple",
-    "Dark Purple",
-    "Red",
-    "Light Red",
-    "Dark Red",
-    "White",
-    "Yellow",
-    "Light Yellow",
-    "Dark Yellow",
-    "other",
-];
-const SHAPES: &[&str] = &[
-    "round",
-    "rectangle",
-    "capsule",
-    "teardrop",
-    "oval",
-    "barrel",
-    "cup",
-    "heart",
-    "star",
-    "3-sided",
-    "4-sided",
-    "5-sided",
-    "6-sided",
-    "7-sided",
-    "8-sided",
-    "figure8",
-    "character",
-    "unique",
-    "other",
-];
-
 #[derive(Clone, Copy)]
 pub enum Contact<'a> {
     WordPressOnly,
@@ -119,7 +64,7 @@ pub struct Artifact {
 
 /// A validated, immutable selection of output files.
 pub struct PreparedExport {
-    pub(crate) outputs: Vec<Artifact>,
+    pub(crate) outputs: Vec<Arc<Artifact>>,
     pub(crate) history: Vec<ExportHistoryEntry>,
     pub(crate) opus_source: Option<Arc<same_file::Handle>>,
 }
@@ -233,14 +178,18 @@ pub fn prepare_export(
     request: ExportRequest<'_>,
 ) -> Result<PreparedExport, ExportError> {
     let templates = draft::Templates::fixture();
-    prepare(
+    ReportingBatch::validate(
         samples,
         catalogue,
         &templates,
-        fixture_site,
+        |site| match site {
+            CollectionSite::ExampleEast => "fixture-east",
+            CollectionSite::ExampleWest => "fixture-west",
+        },
         request,
         BatchMedia::default(),
-    )
+    )?
+    .wordpress(request.contact, &|_| Ok(None))
 }
 
 /// Prepares the same format-1 export with the selected private profile.
@@ -264,7 +213,8 @@ pub fn prepare_profile_export_with_opus(
     request: ExportRequest<'_>,
     opus: Option<&OpusSource>,
 ) -> Result<PreparedExport, ExportError> {
-    prepare_profile_export_with_media(samples, profile, request, opus, &[], &|_| Ok(None))
+    ReportingBatch::new(samples, profile, request, opus, &[], &[])?
+        .wordpress(request.contact, &|_| Ok(None))
 }
 
 /// Per-sample instruction for re-exporting an archive with a verified spectrum.
@@ -278,20 +228,19 @@ pub enum Spectrum<'a> {
 type LoadPhoto<'a> = dyn Fn(usize) -> Result<Option<crate::Photo>, ExportError> + 'a;
 
 #[derive(Default, Clone, Copy)]
-struct BatchMedia<'a> {
+struct BatchMedia<'a, 'r> {
     opus: Option<&'a OpusSource>,
     spectra: &'a [Spectrum<'a>],
-    load_photo: Option<&'a LoadPhoto<'a>>,
-    reporting: &'a [Reporting],
+    reporting: &'r [Reporting],
 }
 
-impl BatchMedia<'_> {
+impl BatchMedia<'_, '_> {
     fn spectrum(
         &self,
         index: usize,
         payload: &Payload<'_>,
         opus_size: &mut usize,
-    ) -> Result<Option<(String, Vec<u8>)>, ExportError> {
+    ) -> Result<Option<Arc<Artifact>>, ExportError> {
         let spectrum = snapshot(
             self.spectra
                 .get(index)
@@ -306,141 +255,36 @@ impl BatchMedia<'_> {
                 return Err(ExportError::Opus("The selected OPUS files total more than 32 MiB. Export fewer samples at a time.".into()));
             }
         }
-        Ok(spectrum)
+        Ok(spectrum.map(|(name, bytes)| Arc::new(Artifact { name, bytes })))
     }
-
-    fn photo(&self, index: usize, sample: &Sample) -> Result<Option<crate::Photo>, ExportError> {
-        // Materialize only this draft's photo, then release its decoded
-        // source before advancing. Library callers can supply a Photo directly.
-        let photo = if let Some(load) = self.load_photo {
-            load(index).map_err(|error| ExportError::Sample {
-                number: index + 1,
-                error: Box::new(error),
-            })?
-        } else {
-            None
-        };
-        if photo.is_some() && sample.photo.is_some() {
-            return Err(invalid("photo", "Choose only one photo per sample."));
-        }
-        Ok(photo)
-    }
-}
-
-/// Use the same validated package and publication path for mixed archive/intake batches.
-/// # Errors
-/// Returns an error if a snapshot does not belong to the current submission or cannot be packaged.
-pub fn prepare_profile_export_with_media(
-    samples: &mut [Sample],
-    profile: &Profile,
-    request: ExportRequest<'_>,
-    opus: Option<&OpusSource>,
-    spectra: &[Spectrum<'_>],
-    load_photo: &LoadPhoto<'_>,
-) -> Result<PreparedExport, ExportError> {
-    prepare_reporting_export(samples, profile, request, opus, spectra, load_photo, &[])
-}
-
-/// Prepare Results ZIPs using the visit information captured by the desktop.
-/// # Errors
-/// Returns an error if the selection, fields, attachments or history are invalid.
-pub fn prepare_reporting_export(
-    samples: &mut [Sample],
-    profile: &Profile,
-    request: ExportRequest<'_>,
-    opus: Option<&OpusSource>,
-    spectra: &[Spectrum<'_>],
-    load_photo: &LoadPhoto<'_>,
-    reporting: &[Reporting],
-) -> Result<PreparedExport, ExportError> {
-    if !reporting.is_empty()
-        && (reporting.len() != samples.len() || reporting.iter().any(|value| !value.valid()))
-    {
-        return Err(invalid(
-            "reporting",
-            "Review the visit date and advanced fields.",
-        ));
-    }
-    if !spectra.is_empty() && spectra.len() != samples.len() {
-        return Err(ExportError::Opus(
-            "The spectrum selection changed. Review the batch.".into(),
-        ));
-    }
-    prepare(
-        samples,
-        profile.catalogue(),
-        &profile.templates,
-        |site| profile.site(site).token(),
-        request,
-        BatchMedia {
-            opus,
-            spectra,
-            load_photo: Some(load_photo),
-            reporting,
-        },
-    )
 }
 
 /// One validated row and the guarded spectrum used by both destinations.
 pub struct DailySample {
     pub id: Uuid,
-    pub row: Vec<String>,
-    pub spectrum: Option<(String, Vec<u8>)>,
+    pub row: csv::StringRecord,
+    spectrum: Arc<Artifact>,
 }
 
-/// Validate the entire selection before taking the first instrument snapshot.
-/// No `WordPress` archives, photos, client details or code words are produced here.
-/// # Errors
-/// Returns an error for an invalid submission, duplicate or unreadable spectrum.
-pub fn prepare_daily_samples(
-    samples: &[Sample],
-    profile: &Profile,
-    request: ExportRequest<'_>,
-    opus: Option<&OpusSource>,
-    spectra: &[Spectrum<'_>],
-    reporting: &[Reporting],
-) -> Result<Vec<DailySample>, ExportError> {
-    if samples.is_empty() || samples.len() != spectra.len() || samples.len() != reporting.len() {
-        return Err(invalid("selection", "Review the selected samples."));
+impl DailySample {
+    #[must_use]
+    pub fn spectrum(&self) -> (&str, &[u8]) {
+        (&self.spectrum.name, &self.spectrum.bytes)
     }
-    let media = BatchMedia {
-        opus,
-        spectra,
-        ..BatchMedia::default()
-    };
-    let payloads = samples
-        .iter()
-        .map(|sample| {
-            validate(
-                sample,
-                profile.catalogue(),
-                profile.site(sample.site).token(),
-            )
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    collect_history(samples, &payloads, &request)?;
-    let mut total = 0;
-    samples
-        .iter()
-        .zip(&payloads)
-        .zip(reporting)
-        .enumerate()
-        .map(|(index, ((sample, payload), report))| {
-            let spectrum = media.spectrum(index, payload, &mut total)?;
-            Ok(DailySample {
-                id: sample.id,
-                row: payload.csv_row(profile.catalogue(), report, sample.notes.as_deref()),
-                spectrum,
-            })
-        })
-        .collect()
 }
 
-const fn fixture_site(site: CollectionSite) -> &'static str {
-    match site {
-        CollectionSite::ExampleEast => "fixture-east",
-        CollectionSite::ExampleWest => "fixture-west",
-    }
+/// The selection is checked once. Both outputs use the same reporting fields,
+/// history and instrument snapshots, even when one destination cannot be saved.
+pub struct ReportingBatch<'a> {
+    samples: &'a mut [Sample],
+    payloads: Vec<Payload<'a>>,
+    history: Vec<ExportHistoryEntry>,
+    catalogue: &'a Catalogue,
+    templates: &'a draft::Templates,
+    exported_at: Timestamp,
+    opus_source: Option<Arc<same_file::Handle>>,
+    spectra: Vec<Option<Arc<Artifact>>>,
+    reports: &'a [Reporting],
 }
 
 fn snapshot(
@@ -477,119 +321,229 @@ fn visit_contact<'a>(samples: &[Sample], contact: Contact<'a>) -> Result<Contact
     Ok(contact)
 }
 
-fn prepare<'a>(
-    samples: &mut [Sample],
-    catalogue: &Catalogue,
-    templates: &draft::Templates,
-    site_token: impl Fn(CollectionSite) -> &'a str,
-    request: ExportRequest<'_>,
-    media: BatchMedia<'_>,
-) -> Result<PreparedExport, ExportError> {
-    let contact = visit_contact(samples, request.contact)?;
-    let mut payloads = samples
-        .iter()
-        .enumerate()
-        .map(|(index, sample)| {
-            validate(sample, catalogue, site_token(sample.site)).map_err(|error| {
-                ExportError::Sample {
-                    number: index + 1,
-                    error: Box::new(error),
-                }
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let first = payloads
-        .first()
-        .ok_or_else(|| invalid("selection", "Select at least one sample."))?;
-    let first_stem = filename_stem(&first.submission_number);
-    let history = collect_history(samples, &payloads, &request)?;
-    if request.exported_at.to_zoned_datetime(TimeZone::UTC).year() < 1 {
-        return Err(invalid(
-            "export timestamp",
-            "Use a UTC timestamp in years 0001–9999.",
-        ));
-    }
-    let exported_at = request
-        .exported_at
-        .strftime("%Y-%m-%dT%H:%M:%SZ")
-        .to_string();
-    let mut names = HashSet::new();
-    let mut outputs = Vec::new();
-    let mut opus_size = 0;
-    let mut zip_budget = MAX_BATCH_ZIPS;
-    let visit_key = |sample: &Sample| (sample.site, sample.analysis_date, sample.visit);
-    let mut visit_codes = HashMap::<_, HashSet<_>>::new();
-    for (sample, payload) in samples.iter().zip(&payloads) {
-        if !payload.client.is_empty() {
-            visit_codes
-                .entry(visit_key(sample))
-                .or_default()
-                .insert(payload.client.to_ascii_uppercase());
+impl<'a> ReportingBatch<'a> {
+    /// # Errors
+    /// Reject invalid fields, conflicting identities and unreadable spectra before writing.
+    pub fn new(
+        samples: &'a mut [Sample],
+        profile: &'a Profile,
+        request: ExportRequest<'_>,
+        opus: Option<&OpusSource>,
+        spectra: &[Spectrum<'_>],
+        reporting: &'a [Reporting],
+    ) -> Result<Self, ExportError> {
+        if !reporting.is_empty()
+            && (reporting.len() != samples.len() || reporting.iter().any(|r| !r.valid()))
+        {
+            return Err(invalid(
+                "reporting",
+                "Review the visit date and advanced fields.",
+            ));
         }
-    }
-    for (index, (sample, payload)) in samples.iter().zip(&mut payloads).enumerate() {
-        let stem = filename_stem(&payload.submission_number);
-        let name = format!("{stem}.zip");
-        if !names.insert(name.to_ascii_lowercase()) {
-            return Err(ExportError::OutputNameConflict(name));
+        if !spectra.is_empty() && spectra.len() != samples.len() {
+            return Err(ExportError::Opus(
+                "The spectrum selection changed. Review the batch.".into(),
+            ));
         }
-        if payload.client.is_empty() {
-            let reserved = visit_codes.entry(visit_key(sample)).or_default();
-            payload.client = reserve_code(reserved, random_code_start()?)?;
-        }
-        let spectrum = media.spectrum(index, payload, &mut opus_size)?;
-        let photo = media.photo(index, sample)?;
-        let default_reporting;
-        let reporting = if let Some(reporting) = media.reporting.get(index) {
-            reporting
-        } else {
-            default_reporting = Reporting::new(
-                crate::Intake::default(),
-                request.exported_at,
-                TimeZone::try_system()
-                    .map_err(|_| invalid("visit date", "Check the system time zone."))?,
-            );
-            &default_reporting
-        };
-        let bytes = package(
-            &ResultData {
-                sample: payload,
+        Self::validate(
+            samples,
+            profile.catalogue(),
+            &profile.templates,
+            |site| profile.site(site).token(),
+            request,
+            BatchMedia {
+                opus,
+                spectra,
                 reporting,
             },
-            sample.id,
-            photo.as_ref().or(sample.photo.as_ref()),
-            &stem,
-            &exported_at,
-            catalogue.version(),
-            spectrum
-                .as_ref()
-                .map(|(name, bytes)| (name.as_str(), bytes.as_slice())),
-        )?;
-        zip_budget = remaining_zip_budget(zip_budget, bytes.len())?;
-        outputs.push(Artifact { name, bytes });
-        if let Some((name, bytes)) = spectrum {
-            // The exact spectrum stem is the same as the unique ZIP stem.
-            outputs.push(Artifact { name, bytes });
+        )
+    }
+
+    fn validate(
+        samples: &'a mut [Sample],
+        catalogue: &'a Catalogue,
+        templates: &'a draft::Templates,
+        site_token: impl Fn(CollectionSite) -> &'a str,
+        request: ExportRequest<'_>,
+        media: BatchMedia<'_, 'a>,
+    ) -> Result<Self, ExportError> {
+        if samples.is_empty() {
+            return Err(invalid("selection", "Select at least one sample."));
         }
-    }
-    if let Some(artifact) = draft::make(contact, catalogue, templates, &payloads, &first_stem)? {
-        outputs.push(artifact);
-    }
-    let codes: Vec<_> = payloads.into_iter().map(|payload| payload.client).collect();
-    for (sample, code) in samples.iter_mut().zip(codes) {
-        if sample.code_word.trim().is_empty() {
-            sample.code_word = code;
+        let payloads = samples
+            .iter()
+            .enumerate()
+            .map(|(index, sample)| {
+                validate(sample, catalogue, site_token(sample.site)).map_err(|error| {
+                    ExportError::Sample {
+                        number: index + 1,
+                        error: Box::new(error),
+                    }
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let history = collect_history(samples, &payloads, &request)?;
+        if request.exported_at.to_zoned_datetime(TimeZone::UTC).year() < 1 {
+            return Err(invalid(
+                "export timestamp",
+                "Use a UTC timestamp in years 0001–9999.",
+            ));
         }
+        let mut total = 0;
+        let spectra = payloads
+            .iter()
+            .enumerate()
+            .map(|(i, payload)| media.spectrum(i, payload, &mut total))
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            samples,
+            payloads,
+            history,
+            catalogue,
+            templates,
+            exported_at: request.exported_at,
+            opus_source: media.opus.map(|source| Arc::clone(&source.identity)),
+            spectra,
+            reports: media.reporting,
+        })
     }
-    Ok(PreparedExport {
-        outputs,
-        history,
-        opus_source: media.opus.map(|source| Arc::clone(&source.identity)),
-    })
+
+    /// # Errors
+    /// Daily rows require the visit time recorded at the export click.
+    pub fn daily_samples(&self) -> Result<Vec<DailySample>, ExportError> {
+        if self.reports.is_empty() {
+            return Err(invalid("reporting", "Missing visit details."));
+        }
+        self.samples
+            .iter()
+            .zip(&self.payloads)
+            .zip(self.reports)
+            .zip(&self.spectra)
+            .map(|(((sample, payload), report), spectrum)| {
+                Ok(DailySample {
+                    id: sample.id,
+                    row: payload
+                        .csv_row(self.catalogue, report, sample.notes.as_deref())
+                        .into(),
+                    spectrum: spectrum.clone().ok_or_else(|| {
+                        ExportError::Opus(format!(
+                            "BCCSU requires the matching {}.0 spectrum.",
+                            payload.submission_number
+                        ))
+                    })?,
+                })
+            })
+            .collect()
+    }
+
+    /// # Errors
+    /// Reject invalid contact, photo or output data. Retain generated codes only on success.
+    pub fn wordpress(
+        self,
+        contact: Contact<'_>,
+        load_photo: &LoadPhoto<'_>,
+    ) -> Result<PreparedExport, ExportError> {
+        let Self {
+            samples,
+            mut payloads,
+            history,
+            catalogue,
+            templates,
+            exported_at: instant,
+            opus_source,
+            spectra,
+            reports,
+        } = self;
+        let contact = visit_contact(samples, contact)?;
+        let first = payloads
+            .first()
+            .ok_or_else(|| invalid("selection", "Select at least one sample."))?;
+        let first_stem = filename_stem(&first.submission_number);
+        let exported_at = instant.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let mut names = HashSet::new();
+        let mut outputs = Vec::new();
+        let mut zip_budget = MAX_BATCH_ZIPS;
+        let visit_key = |sample: &Sample| (sample.site, sample.analysis_date, sample.visit);
+        let mut visit_codes = HashMap::<_, HashSet<_>>::new();
+        for (sample, payload) in samples.iter().zip(&payloads) {
+            if !payload.client.is_empty() {
+                visit_codes
+                    .entry(visit_key(sample))
+                    .or_default()
+                    .insert(payload.client.to_ascii_uppercase());
+            }
+        }
+        for (index, ((sample, payload), spectrum)) in
+            samples.iter().zip(&mut payloads).zip(spectra).enumerate()
+        {
+            let stem = filename_stem(&payload.submission_number);
+            let name = format!("{stem}.zip");
+            if !names.insert(name.to_ascii_lowercase()) {
+                return Err(ExportError::OutputNameConflict(name));
+            }
+            if payload.client.is_empty() {
+                let reserved = visit_codes.entry(visit_key(sample)).or_default();
+                payload.client = reserve_code(reserved, random_code_start()?)?;
+            }
+            let photo = load_photo(index).map_err(|error| ExportError::Sample {
+                number: index + 1,
+                error: Box::new(error),
+            })?;
+            if photo.is_some() && sample.photo.is_some() {
+                return Err(invalid("photo", "Choose only one photo per sample."));
+            }
+            let default_reporting;
+            let reporting = if let Some(reporting) = reports.get(index) {
+                reporting
+            } else {
+                default_reporting = Reporting::new(
+                    crate::Intake::default(),
+                    instant,
+                    TimeZone::try_system()
+                        .map_err(|_| invalid("visit date", "Check the system time zone."))?,
+                );
+                &default_reporting
+            };
+            let bytes = package(
+                &ResultData {
+                    sample: payload,
+                    reporting,
+                },
+                sample.id,
+                photo.as_ref().or(sample.photo.as_ref()),
+                &stem,
+                &exported_at,
+                catalogue.version(),
+                spectrum
+                    .as_ref()
+                    .map(|file| (file.name.as_str(), file.bytes.as_slice())),
+            )?;
+            zip_budget = remaining_zip_budget(zip_budget, bytes.len())?;
+            outputs.push(Arc::new(Artifact { name, bytes }));
+            if let Some(file) = spectrum {
+                // The exact spectrum stem is the same as the unique ZIP stem.
+                outputs.push(file);
+            }
+        }
+        if let Some(artifact) = draft::make(contact, catalogue, templates, &payloads, &first_stem)?
+        {
+            outputs.push(Arc::new(artifact));
+        }
+        for (sample, payload) in samples.iter_mut().zip(payloads) {
+            if sample.code_word.trim().is_empty() {
+                sample.code_word = payload.client;
+            }
+        }
+        Ok(PreparedExport {
+            outputs,
+            history,
+            opus_source,
+        })
+    }
 }
 
 fn validate<'a>(
-    sample: &'a Sample,
+    sample: &Sample,
     catalogue: &Catalogue,
     site: &'a str,
 ) -> Result<Payload<'a>, ExportError> {
@@ -618,8 +572,14 @@ fn validate<'a>(
     let pill_shape = sample
         .pill_shape
         .as_deref()
-        .filter(|value| matches!(texture, "Pressed Pill" | "Tablet") && !value.is_empty())
-        .map(|value| choice(value, SHAPES, "shape"))
+        .filter(|value| crate::pill_texture(texture) && !value.is_empty())
+        .map(|value| {
+            SHAPES
+                .iter()
+                .find(|(token, _)| *token == value)
+                .map(|(token, _)| *token)
+                .ok_or_else(|| invalid("shape", "Choose a supported value."))
+        })
         .transpose()?;
     if matches!(sample.consumption, Consumption::Unanswered)
         && !matches!(sample.adverse_events, AdverseEvents::Unanswered)
@@ -707,16 +667,16 @@ fn validate_identity(sample: &Sample) -> Result<(), ExportError> {
     Ok(())
 }
 
-fn choice<'a>(
-    value: &'a str,
-    allowed: &[&str],
+fn choice(
+    value: &str,
+    allowed: &'static [&'static str],
     field: &'static str,
-) -> Result<&'a str, ExportError> {
-    if allowed.contains(&value) {
-        Ok(value)
-    } else {
-        Err(invalid(field, "Choose a supported value."))
-    }
+) -> Result<&'static str, ExportError> {
+    allowed
+        .iter()
+        .copied()
+        .find(|&item| item == value)
+        .ok_or_else(|| invalid(field, "Choose a supported value."))
 }
 
 fn substance(
@@ -774,11 +734,17 @@ fn detections(sample: &Sample, catalogue: &Catalogue) -> Result<Vec<Detection>, 
         .collect()
 }
 
-fn text(value: &str, field: &'static str, max: usize) -> Result<Option<String>, ExportError> {
-    let normalized = value
+#[must_use]
+pub fn flat_text(value: &str) -> String {
+    value
         .replace("\r\n", " ")
-        .replace(['\r', '\n', '\t', '\u{2028}', '\u{2029}'], " ");
-    let value = normalized.trim_matches(' ');
+        .replace(['\r', '\n', '\t', '\u{2028}', '\u{2029}'], " ")
+        .trim_matches(' ')
+        .to_owned()
+}
+
+fn text(value: &str, field: &'static str, max: usize) -> Result<Option<String>, ExportError> {
+    let value = flat_text(value);
     if value.len() > max
         || value
             .chars()
@@ -789,7 +755,7 @@ fn text(value: &str, field: &'static str, max: usize) -> Result<Option<String>, 
             "Enter plain text within the allowed byte limit.",
         ));
     }
-    Ok((!value.chars().all(char::is_whitespace)).then(|| value.to_owned()))
+    Ok((!value.chars().all(char::is_whitespace)).then_some(value))
 }
 
 fn required_text(value: &str, field: &'static str, max: usize) -> Result<String, ExportError> {
@@ -867,10 +833,18 @@ pub fn filename_stem(title: &str) -> String {
     }
 }
 
-fn standard_title(title: &str) -> bool {
-    let Ok([city, site, year, month, day, serial]) =
-        <[&str; 6]>::try_from(title.split('-').collect::<Vec<_>>())
-    else {
+#[must_use]
+pub fn standard_title(title: &str) -> bool {
+    let mut parts = title.split('-');
+    let (Some(city), Some(site), Some(year), Some(month), Some(day), Some(serial), None) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) else {
         return false;
     };
     !city.is_empty()

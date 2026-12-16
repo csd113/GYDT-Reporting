@@ -24,7 +24,7 @@ if [ "$version" != 1.0.7 ]; then
     node "$test_dir/check-queue.js" "$plugin/queue.js"
     php "$test_dir/check-updater.php" "$plugin"
 fi
-python3 -B "$test_dir/make-production-fixtures.py" "$stage" "$plugin/substances-catalog.xml"
+python3 -B "$test_dir/make-production-fixtures.py" "$stage" "$plugin/substances-catalog.xml" "$version"
 php "$test_dir/check-production-package.php" "$plugin" "$stage"
 php "$test_dir/check-acf-contract.php" "$plugin"
 php "$test_dir/check-native-spectra.php" "$plugin" "$version"

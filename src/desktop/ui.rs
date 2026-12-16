@@ -21,8 +21,8 @@ mod theme;
 
 pub(super) use theme::configure;
 use theme::{
-    ACCENT_SUBTLE, BADGE, BORDER, BUTTON, CONTACT, CONTACT_LINE, CONTROL, CONTROL_HEIGHT,
-    DEEP_INDIGO, FOCUS, FOOTER_HEIGHT, GUTTER, INDIGO, INK, INSET, INVALID, MUTED, Rule,
+    ACCENT_SUBTLE, BORDER, BUTTON, CONTACT, CONTACT_LINE, CONTROL, CONTROL_HEIGHT, DEEP_INDIGO,
+    FOCUS, FOOTER_HEIGHT, GUTTER, INDIGO, INK, INSET, INVALID, MUTED, Rule,
     SETTINGS_HEADING_HEIGHT, SURFACE, TABS_HEIGHT, TITLE, TITLE_HEIGHT, TOOLBAR, accent_shape,
     background, band, bold, bold_font, focus_ring,
 };
@@ -542,15 +542,16 @@ impl App {
     }
 
     fn sample_tabs(&mut self, ui: &mut Ui) -> TabAction {
-        let reveal = self.reveal_tab.take();
+        let width = ui.clip_rect().width();
         ui.spacing_mut().item_spacing.x = 4.0;
         let mut action = TabAction::None;
         let labels = tab_labels(&self.tabs);
         for (index, (tab, text)) in self.tabs.iter().zip(&labels).enumerate() {
             let selected = self.active == Some(index) && !self.show_settings;
             let item = ui.push_id(tab.token, |ui| sample_tab(ui, text, tab, selected));
-            // Consume this request inside the strip, including the close button.
-            if selected && reveal == Some(tab.token) {
+            // Reveal on selection or resize, but allow scrolling away to other samples.
+            let view = (tab.token, width);
+            if selected && self.tab_view.replace(view) != Some(view) {
                 ui.scroll_to_rect(item.response.rect, None);
             }
             let (select, close) = item.inner;
@@ -622,7 +623,7 @@ impl App {
                 let mut export = false;
                 ui.add_enabled_ui(enabled, |ui| {
                     let tab = self.active.and_then(|index| self.tabs.get(index));
-                    let repeat = tab.is_some_and(|tab| self.reexport(tab));
+                    let repeat = tab.is_some_and(|tab| self.reexport(&tab.draft));
                     let (status, gap) = footer_columns(ui.available_width());
                     column_pair(ui, status, gap, |ui, left| {
                         if left {
@@ -660,15 +661,6 @@ impl App {
             },
         )
         .inner
-    }
-
-    fn reexport(&self, tab: &Tab) -> bool {
-        tab.draft.exported
-            || self
-                .book
-                .history
-                .iter()
-                .any(|history| history.id == tab.draft.id)
     }
 }
 
@@ -858,7 +850,7 @@ fn export_format(ui: &mut Ui, width: f32, mode: &mut export::Mode) -> Response {
     use export::Mode;
     let current = mode.label();
     combo(ui, "export-format", current, width, false, |ui| {
-        ui.set_min_width(340.0);
+        ui.set_min_width(180.0);
         for choice in [Mode::Combined, Mode::WordPress, Mode::Bccsu] {
             select(ui, mode, choice, choice.label());
         }
@@ -1030,14 +1022,7 @@ fn contact(ui: &mut Ui, draft: &mut Draft) {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
-                Frame::new()
-                    .fill(BADGE)
-                    .corner_radius(5)
-                    .inner_margin(Margin::symmetric(9, 6))
-                    .show(ui, |ui| {
-                        ui.label(bold("CLIENT CONTACT", 12.0).color(DEEP_INDIGO));
-                    });
-                let method = ui.label(bold("Contact method", 14.0));
+                let method = ui.label(bold("Client contact", 14.0));
                 let selected = if draft.channel == Channel::None {
                     ""
                 } else {
@@ -1113,7 +1098,7 @@ fn review_export(ui: &mut Ui, plan: &export::Plan) -> ModalAction {
         } else {
             "Confirm changes"
         },
-        ModalAction::Overwrite,
+        ModalAction::ConfirmExport,
     )
 }
 
@@ -1916,12 +1901,16 @@ fn strip(ui: &mut Ui, name: &str, current: &mut Strip) {
         combo(
             ui,
             name,
-            current.label(),
+            if *current == Strip::NotUsed {
+                ""
+            } else {
+                current.label()
+            },
             ui.available_width(),
             false,
             |ui| {
                 for result in Strip::ALL {
-                    let label = if result == Strip::Blank {
+                    let label = if result == Strip::NotUsed {
                         "Blank (Not Used)"
                     } else {
                         result.label()
@@ -2047,12 +2036,12 @@ fn site_field(
         combo(
             ui,
             name,
-            profile.site((*current).into()).label(),
+            profile.site(*current).label(),
             ui.available_width(),
             false,
             |ui| {
                 for site in Site::ALL {
-                    select(ui, current, site, profile.site(site.into()).label());
+                    select(ui, current, site, profile.site(site).label());
                 }
             },
         )
@@ -2654,7 +2643,7 @@ fn settings_location(ui: &mut Ui, settings: &mut SettingsPane, profile: &Profile
                 |ui| {
                     field(
                         ui,
-                        profile.site(Site::ExampleEast.into()).label(),
+                        profile.site(Site::ExampleEast).label(),
                         "",
                         east,
                         show_errors && !Settings::valid_code(east),
@@ -2664,7 +2653,7 @@ fn settings_location(ui: &mut Ui, settings: &mut SettingsPane, profile: &Profile
                 |ui| {
                     field(
                         ui,
-                        profile.site(Site::ExampleWest.into()).label(),
+                        profile.site(Site::ExampleWest).label(),
                         "",
                         west,
                         show_errors && !Settings::valid_code(west),
@@ -2707,20 +2696,21 @@ fn completion_view(
 ) -> CompletionAction {
     let mut action = CompletionAction::None;
     ui.spacing_mut().item_spacing.y = 12.0;
-    ui.add_space(37.0);
-    let folder = completion.folder.file_name().map_or_else(
-        || completion.folder.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    );
+    ui.add_space((ui.available_height() - 260.0).clamp(0.0, 37.0));
     ui.vertical_centered(|ui| {
         ui.label(
-            RichText::new(format!("Data exported to {folder}"))
-                .size(26.0)
-                .strong()
-                .color(DEEP_INDIGO),
+            RichText::new(match completion.mode {
+                export::Mode::Combined => "WordPress and BCCSU files saved",
+                export::Mode::WordPress => "WordPress files saved",
+                export::Mode::Bccsu => "BCCSU files saved",
+            })
+            .size(26.0)
+            .strong()
+            .color(DEEP_INDIGO),
         );
-        ui.label(completion.folder.display().to_string());
-        ScrollArea::vertical().max_height(250.0).show(ui, |ui| {
+        let details = (ui.available_height() - CONTROL_HEIGHT - 28.0).clamp(48.0, 290.0);
+        ScrollArea::vertical().max_height(details).show(ui, |ui| {
+            ui.label(completion.folder.display().to_string());
             for file in &completion.files {
                 if let Some(name) = file.file_name() {
                     ui.label(
@@ -2731,13 +2721,13 @@ fn completion_view(
                     );
                 }
             }
+            for warning in [completion.warning.as_deref(), save_error]
+                .into_iter()
+                .flatten()
+            {
+                ui.label(RichText::new(warning).color(INVALID));
+            }
         });
-        for warning in [completion.warning.as_deref(), save_error]
-            .into_iter()
-            .flatten()
-        {
-            ui.label(RichText::new(warning).color(INVALID));
-        }
         ui.add_space(5.0);
         ui.horizontal(|ui| {
             ui.add_space((ui.available_width() - 197.0).max(0.0) * 0.5);
@@ -2755,7 +2745,7 @@ fn completion_view(
 #[cfg_attr(not(target_os = "windows"), derive(Clone, Copy))]
 enum ModalAction {
     Keep,
-    WordPressOnly,
+    ConfirmExport,
     Dismiss,
     DiscardTab,
     Folder,
@@ -2772,9 +2762,6 @@ enum ModalAction {
     UseWebcam(PhotoCopy),
     Replace,
     Remove,
-    Repeat,
-    Overwrite,
-    Retry,
     Export,
 }
 
@@ -2819,8 +2806,19 @@ impl App {
         }
     }
 
-    fn confirm_repeat(&mut self, ctx: &Context, dialog: Dialog) {
+    fn confirm_export(&mut self, ctx: &Context, dialog: Dialog) {
         match dialog {
+            Dialog::MissingSpectrum(mut selection) => {
+                selection.mode = export::Mode::WordPress;
+                self.resume_export(ctx, selection);
+            }
+            Dialog::ContactUnavailable(mut selection) => {
+                selection.skip_draft = true;
+                self.resume_export(ctx, selection);
+            }
+            Dialog::Partial(job, plan, _) | Dialog::Overwrite(job, plan) => {
+                self.write_plan(ctx, job, plan);
+            }
             Dialog::Repeat(mut selection, _) => {
                 selection.confirmed = true;
                 self.resume_export(ctx, selection);
@@ -2865,12 +2863,6 @@ impl App {
                     self.notice("Can't package BCCSU data", error.to_string());
                 }
             }
-            ModalAction::WordPressOnly => {
-                if let Dialog::ContactUnavailable(mut selection) = dialog {
-                    selection.wordpress_only = true;
-                    self.resume_export(ctx, selection);
-                }
-            }
             ModalAction::Photo => {
                 // Release the camera before blocking on the native file dialog.
                 drop(dialog);
@@ -2909,25 +2901,16 @@ impl App {
                     self.set_photo(ctx, index, None);
                 }
             }
-            ModalAction::Repeat => self.confirm_repeat(ctx, dialog),
-            ModalAction::Retry => {
-                if let Dialog::Partial(job, plan, _) = dialog {
-                    self.write_plan(ctx, job, plan);
-                }
-            }
-            ModalAction::Overwrite => {
-                if let Dialog::Overwrite(job, plan) = dialog {
-                    self.write_plan(ctx, job, plan);
-                }
-            }
+            ModalAction::ConfirmExport => self.confirm_export(ctx, dialog),
             ModalAction::Export => {
-                if let Dialog::Batch(selected, wordpress_only) = dialog {
+                if let Dialog::Batch(selected, skip_draft) = dialog {
                     let tabs = selected_tabs(&self.tabs, &selected);
                     self.begin_export(
                         ctx,
                         ExportSelection {
+                            mode: self.mode,
                             tabs,
-                            wordpress_only,
+                            skip_draft,
                             confirmed: false,
                         },
                     );
@@ -2993,17 +2976,21 @@ impl App {
                 }
             }
             Dialog::PhotoOptions => self.photo_options(ui),
+            Dialog::MissingSpectrum(_) => {
+                modal_title(ui, "BCCSU needs a spectrum");
+                ui.label("Enable OPUS in Settings or keep the archived spectrum for each sample. You can save just the WordPress files this time.");
+                dialog_buttons(ui, "Back", "WordPress only", ModalAction::ConfirmExport)
+            }
             Dialog::ContactUnavailable(_) => {
                 modal_title(ui, "The visit contact is unavailable");
                 ui.label("Return to the first sample if it’s still open, or enter separate contact details. You can also export the Results ZIP without a client draft.");
-                dialog_buttons(ui, "Back", "Skip draft", ModalAction::WordPressOnly)
+                dialog_buttons(ui, "Back", "Skip draft", ModalAction::ConfirmExport)
             }
-            Dialog::Batch(selected, wordpress_only) => {
-                self.batch_picker(ui, selected, wordpress_only)
-            }
-            Dialog::Repeat(_, names) | Dialog::ConfirmPrepared(_, _, names) => {
+            Dialog::Batch(selected, skip_draft) => self.batch_picker(ui, selected, skip_draft),
+            Dialog::Repeat(selection, names)
+            | Dialog::ConfirmPrepared(super::Job { selection, .. }, _, names) => {
                 modal_title(ui, "Re-export");
-                if self.mode != export::Mode::WordPress {
+                if selection.mode != export::Mode::WordPress {
                     ui.label("Confirm to correct changed BCCSU results for these sample IDs. Unchanged rows keep their original visit time.");
                 }
                 ScrollArea::vertical().max_height(230.0).show(ui, |ui| {
@@ -3011,7 +2998,7 @@ impl App {
                         ui.label(format!("Sample number {title} has already been used."));
                     }
                 });
-                dialog_buttons(ui, "Cancel", "Re-export", ModalAction::Repeat)
+                dialog_buttons(ui, "Cancel", "Re-export", ModalAction::ConfirmExport)
             }
             Dialog::Partial(_, plan, message) => {
                 modal_title(ui, "Export incomplete");
@@ -3023,7 +3010,7 @@ impl App {
                 } else {
                     "Retry BCCSU only"
                 });
-                dialog_buttons(ui, "Close", "Retry", ModalAction::Retry)
+                dialog_buttons(ui, "Close", "Retry", ModalAction::ConfirmExport)
             }
             Dialog::Overwrite(_, plan) => review_export(ui, plan),
             Dialog::Notice(title, error) => {
@@ -3076,7 +3063,7 @@ impl App {
         &self,
         ui: &mut Ui,
         selected: &mut [bool],
-        wordpress_only: &mut bool,
+        skip_draft: &mut bool,
     ) -> ModalAction {
         modal_title(ui, "Select samples to export");
         ScrollArea::vertical().max_height(250.0).show(ui, |ui| {
@@ -3089,7 +3076,7 @@ impl App {
         });
         ui.label(self.mode.label());
         if self.mode != export::Mode::Bccsu {
-            ui.checkbox(wordpress_only, "Skip client draft");
+            ui.checkbox(skip_draft, "Skip client draft");
         }
         let tabs = selected_tabs(&self.tabs, selected);
         let first = tabs
@@ -3097,12 +3084,13 @@ impl App {
             .and_then(|token| self.tabs.iter().find(|tab| tab.token == *token))
             .map(|tab| &tab.draft);
         let selection = ExportSelection {
+            mode: self.mode,
             tabs,
-            wordpress_only: *wordpress_only,
+            skip_draft: *skip_draft,
             confirmed: false,
         };
         let drafts = self.export_drafts(&selection);
-        let recipient = if *wordpress_only || self.mode == export::Mode::Bccsu {
+        let recipient = if *skip_draft || self.mode == export::Mode::Bccsu {
             Ok(None)
         } else {
             drafts
@@ -3122,15 +3110,10 @@ impl App {
             }
             _ => {}
         }
-        let repeat = selected.iter().zip(&self.tabs).any(|(chosen, tab)| {
-            *chosen
-                && (tab.draft.exported
-                    || self
-                        .book
-                        .history
-                        .iter()
-                        .any(|history| history.id == tab.draft.id))
-        });
+        let repeat = selected
+            .iter()
+            .zip(&self.tabs)
+            .any(|(chosen, tab)| *chosen && self.reexport(&tab.draft));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if primary_button(
                 ui,
@@ -3189,6 +3172,7 @@ const fn dialog_key(dialog: &Dialog) -> &'static str {
         Dialog::ReplacePhoto(..) => "replace photo",
         Dialog::PhotoOptions => "photo menu",
         Dialog::ContactUnavailable(_) => "unavailable contact",
+        Dialog::MissingSpectrum(_) => "missing spectrum",
         #[cfg(target_os = "windows")]
         Dialog::Webcam(_) => "webcam preview",
         Dialog::Batch(..) => "sample selection",

@@ -112,7 +112,7 @@ impl Profile {
 
     #[must_use]
     pub fn collection_site(&self, token: &str) -> Option<CollectionSite> {
-        [CollectionSite::ExampleEast, CollectionSite::ExampleWest]
+        CollectionSite::ALL
             .into_iter()
             .find(|&site| self.site(site).token() == token)
     }

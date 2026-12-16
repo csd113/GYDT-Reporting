@@ -24,7 +24,8 @@ def jpeg():
     ))
 
 
-def main(directory, catalogue_path):
+def main(directory, catalogue_path, version):
+    legacy = version == "1.0.7"
     catalogue = "sha256:" + hashlib.sha256(catalogue_path.read_bytes()).hexdigest()
     for number, opus in enumerate((False, True), start=1):
         title = f"Synthetic-import-check-{number:03}"
@@ -39,9 +40,17 @@ def main(directory, catalogue_path):
         }
         if opus:
             payload["city"] = "Burnaby"
+        if not legacy:
+            payload["reporting"] = {
+                "visit_date": "2020-01-01 07:00:00", "province": "BC", "technician": "GYDT-tech",
+                "collected_offsite": False, "technician_witness_disposal": True,
+                "saved_for_confirmatory": False,
+                "intake": {"mail_in": opus, "alert_recommended": False,
+                           "confirmatory_lab": "", "flag_for_review": False},
+            }
         files = {
             "test_data.json": json.dumps(payload).encode("ascii"),
-            title + (".jpg" if opus else ".JPEG"): jpeg(),
+            title + (".JPEG" if legacy and not opus else ".jpg"): jpeg(),
         }
         if opus:
             files[title + ".0"] = b"\x00synthetic-opaque-check\xff"
@@ -51,7 +60,7 @@ def main(directory, catalogue_path):
             "files": {name: {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
                       for name, data in files.items()},
         }
-        name = "synthetic-opus-and-jpg.zip" if opus else "synthetic-legacy-jpg.zip"
+        name = "synthetic-opus-and-jpg.zip" if opus else "synthetic-jpg.zip"
         with ZipFile(directory / name, "x", ZIP_DEFLATED) as archive:
             archive.writestr("manifest.json", json.dumps(manifest).encode("ascii"))
             for member, data in files.items():
@@ -59,4 +68,4 @@ def main(directory, catalogue_path):
 
 
 if __name__ == "__main__":
-    main(*map(Path, sys.argv[1:]))
+    main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3])

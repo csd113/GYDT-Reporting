@@ -16,8 +16,8 @@ use uuid::{Uuid, Variant, Version};
 use zip::{CompressionMethod, ZipArchive, read::ZipFile};
 
 use super::model::{
-    COLOURS, Channel, Draft, MAX_JPEG, PhotoCopy, Result, ResultRow, SHAPES, Selection, Site,
-    Strip, digest, filename_stem, flat_text, invalid, parse_range, pill_texture, valid_date,
+    COLOURS, Channel, Draft, MAX_JPEG, PhotoCopy, Result, ResultRow, SHAPES, Selection, Strip,
+    digest, filename_stem, flat_text, invalid, parse_range, pill_texture, valid_date,
 };
 
 const MANIFEST: &str = "manifest.json";
@@ -516,7 +516,6 @@ impl Payload {
         let catalogue = profile.catalogue();
         let site = profile
             .collection_site(&self.site)
-            .map(Site::from)
             .ok_or("This ZIP uses a collection location outside the current profile.")?;
         self.validate_details()?;
         let expected = checked_substance(&self.expected_substance, catalogue)?;

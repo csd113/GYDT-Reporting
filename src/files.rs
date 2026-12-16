@@ -591,7 +591,7 @@ impl<'a> Staging<'a> {
 
     fn prepare(
         &mut self,
-        outputs: &[crate::package::Artifact],
+        outputs: &[std::sync::Arc<crate::package::Artifact>],
     ) -> Result<Vec<NamedTempFile>, WriteError> {
         let root = self.directory.path();
         let pending = root.join("pending");
@@ -926,10 +926,10 @@ mod tests {
 
     fn plan() -> PreparedExport {
         PreparedExport {
-            outputs: vec![Artifact {
+            outputs: vec![std::sync::Arc::new(Artifact {
                 name: OUTPUT.into(),
                 bytes: b"new export".to_vec(),
-            }],
+            })],
             history: Vec::new(),
             opus_source: None,
         }

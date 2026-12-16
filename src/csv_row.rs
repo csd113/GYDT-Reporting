@@ -1,18 +1,9 @@
 //! BCCSU projection. Keep receiver vocabulary separate from the Results JSON.
 use super::{AdverseEvents, Catalogue, Consumption, Payload, Reporting};
-use crate::{DEFAULT_PURCHASE_CITY, StripResult};
+use crate::DEFAULT_PURCHASE_CITY;
 
 const fn yes(value: bool) -> &'static str {
     if value { "Yes" } else { "No" }
-}
-
-const fn strip(value: StripResult) -> &'static str {
-    match value {
-        StripResult::NotUsed => "Not Used",
-        StripResult::Positive => "Positive",
-        StripResult::Negative => "Negative",
-        StripResult::Invalid => "Invalid",
-    }
 }
 
 // Catalogue post IDs and official labels are the structured identities available
@@ -103,9 +94,9 @@ impl Payload<'_> {
         }
         row.resize(55, String::new());
         row.extend([
-            strip(self.strips.fentanyl).into(),
-            strip(self.strips.benzodiazepines).into(),
-            strip(self.strips.lysergamide).into(),
+            self.strips.fentanyl.label().into(),
+            self.strips.benzodiazepines.label().into(),
+            self.strips.lysergamide.label().into(),
             notes.unwrap_or_default().to_owned(),
             format!("{}.0", self.submission_number),
         ]);

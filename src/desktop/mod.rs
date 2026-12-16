@@ -204,6 +204,7 @@ enum Dialog {
     ReplacePhoto(usize, PendingPhoto),
     PhotoOptions,
     ContactUnavailable(Selection),
+    MissingSpectrum(Selection),
     #[cfg(target_os = "windows")]
     Webcam(Box<webcam::Preview>),
     Batch(Vec<bool>, bool),
@@ -221,6 +222,7 @@ struct PendingPhoto {
 }
 
 struct Completion {
+    mode: export::Mode,
     folder: PathBuf,
     files: Vec<PathBuf>,
     warning: Option<String>,
@@ -246,7 +248,7 @@ struct App {
     sequence: Sequence,
     tabs: Vec<Tab>,
     next_tab_token: u64,
-    reveal_tab: Option<u64>,
+    tab_view: Option<(u64, f32)>,
     updates: updates::Notice,
     active: Option<usize>,
     dialog: Option<Dialog>,
@@ -289,7 +291,7 @@ impl App {
             sequence: Sequence::default(),
             tabs: Vec::new(),
             next_tab_token: 0,
-            reveal_tab: None,
+            tab_view: None,
             updates: updates::Notice::default(),
             active: None,
             dialog: None,
@@ -425,7 +427,7 @@ impl App {
             let index = self.tab_index(token).ok_or("Open the sample again before exporting.")?;
             let tab = self.tabs.get(index).ok_or("Open the sample again before exporting.")?;
             let mut draft = tab.draft.clone();
-            if tab.contact_source.is_some() && !selection.wordpress_only && self.mode != export::Mode::Bccsu {
+            if tab.contact_source.is_some() && !selection.skip_draft && selection.mode != export::Mode::Bccsu {
                 let source = self.contact_source_index(index).and_then(|source| self.tabs.get(source))
                     .ok_or("The first sample is closed or its visit has changed. Open it to use its contact, detach this sample to enter contact details, or skip the client draft.")?;
                 draft.channel = source.draft.channel;
@@ -545,7 +547,6 @@ impl App {
         }
         self.tabs
             .push(Tab::new(ctx, self.next_tab_token, draft, origin));
-        self.reveal_tab = Some(self.next_tab_token);
         self.next_tab_token = self.next_tab_token.wrapping_add(1);
         self.select_tab(ctx, self.tabs.len() - 1);
     }
@@ -1030,7 +1031,8 @@ impl App {
                 ctx,
                 Selection {
                     tabs: vec![token],
-                    wordpress_only: false,
+                    mode: self.mode,
+                    skip_draft: false,
                     confirmed: false,
                 },
             );
@@ -1071,6 +1073,10 @@ impl App {
         missing
     }
 
+    fn reexport(&self, draft: &Draft) -> bool {
+        draft.exported || self.book.history.iter().any(|entry| entry.id == draft.id)
+    }
+
     fn resume_export(&mut self, ctx: &Context, selection: Selection) {
         let Some(click) = self.export_click.clone() else {
             self.notice("Missing visit time", "Click Export again.");
@@ -1091,13 +1097,7 @@ impl App {
             self.notice("Can't save the sample", error.to_string());
             return;
         }
-        let Ok(day) = analysis_day() else {
-            self.notice(
-                "Can’t check today’s date",
-                "Check the computer clock and try Export again.",
-            );
-            return;
-        };
+        let day = click.day;
         let Some(folder) = self.book.settings.today_folder(day).map(Path::to_owned) else {
             self.ask_for_daily_folder(day);
             return;
@@ -1109,14 +1109,7 @@ impl App {
         };
         let repeats: Vec<_> = drafts
             .iter()
-            .filter(|draft| {
-                draft.exported
-                    || self
-                        .book
-                        .history
-                        .iter()
-                        .any(|history| history.id == draft.id)
-            })
+            .filter(|draft| self.reexport(draft))
             .map(|draft| draft.title.clone())
             .collect();
 
@@ -1124,11 +1117,11 @@ impl App {
             self.dialog = Some(Dialog::Repeat(selection, repeats));
             return;
         }
-        let opus_folder = match self.export_opus_folder(&drafts, &folder) {
+        let opus_folder = match self.export_opus_folder(&drafts, &folder, selection.mode) {
             Ok(folder) => folder,
             Err(error) => {
                 self.notice(
-                    if self.mode == export::Mode::WordPress {
+                    if selection.mode == export::Mode::WordPress {
                         "Check the OPUS folder"
                     } else {
                         "BCCSU export blocked by OPUS settings"
@@ -1138,6 +1131,21 @@ impl App {
                 return;
             }
         };
+        if selection.mode != export::Mode::WordPress
+            && drafts.iter().any(|draft| {
+                draft.spectrum.as_ref().map_or_else(
+                    || opus_folder.is_none(),
+                    |original| original.choice == model::SpectrumChoice::Remove,
+                )
+            })
+        {
+            if selection.mode == export::Mode::Combined {
+                self.dialog = Some(Dialog::MissingSpectrum(selection));
+            } else {
+                self.notice("BCCSU needs a spectrum", "Enable OPUS in Settings or keep the archived spectrum for each sample. No files were exported.");
+            }
+            return;
+        }
         let Some(job) = self.export_job(selection) else {
             self.notice(
                 "Can't prepare export",
@@ -1151,7 +1159,6 @@ impl App {
             job,
             drafts,
             export::Destination {
-                mode: self.mode,
                 click,
                 folder,
                 app_data: Some(self.store.data_folder().to_owned()),
@@ -1171,6 +1178,7 @@ impl App {
         &self,
         drafts: &[Draft],
         folder: &Path,
+        mode: export::Mode,
     ) -> std::result::Result<Option<PathBuf>, &'static str> {
         let resolved = folder
             .canonicalize()
@@ -1186,7 +1194,7 @@ impl App {
         {
             return Err("Choose the day folder above bccsu-export-data.");
         }
-        if self.mode != export::Mode::WordPress
+        if mode != export::Mode::WordPress
             && let Some(source) = &self.book.settings.opus_folder
             && [folder.join(bccsu::DATA), folder.join(bccsu::STATE)]
                 .iter()
@@ -1320,7 +1328,7 @@ impl App {
                         ));
                     }
                     Err(error) => self.notice(
-                        match self.mode {
+                        match job.selection.mode {
                             export::Mode::Combined => "WordPress and BCCSU export stopped",
                             export::Mode::WordPress => "WordPress export stopped",
                             export::Mode::Bccsu => "BCCSU export stopped",
@@ -1433,19 +1441,12 @@ impl App {
         }
         if wp_done {
             plan.wordpress = false;
-            if plan
-                .daily
-                .as_ref()
-                .is_some_and(|batch| batch.iter().any(|s| s.spectrum.is_none()))
-            {
-                message.push_str("\nAfter configuring OPUS, select BCCSU export only to finish.");
-                self.notice("Export incomplete", message);
-                return;
-            }
         } else if csv_done {
             plan.daily = None;
             if plan.preparation_error.is_some() {
-                message.push_str("\nCorrect the issue and select WordPress export only to finish.");
+                message.push_str(
+                    "\nCorrect the issue and re-export. Unchanged BCCSU rows will be kept.",
+                );
                 self.notice("Export incomplete", message);
                 return;
             }
@@ -1453,7 +1454,8 @@ impl App {
             self.notice("Export incomplete", message);
             return;
         }
-        job.selection.confirmed = true;
+        // The unfinished destination may have changed while the operator fixes it.
+        job.selection.confirmed = false;
         self.dialog = Some(Dialog::Partial(job, plan, message));
     }
 
@@ -1483,6 +1485,7 @@ impl App {
         }
         self.rescan();
         self.completion = Some(Completion {
+            mode: job.selection.mode,
             folder: plan.folder().to_owned(),
             files,
             warning,

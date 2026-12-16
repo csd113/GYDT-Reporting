@@ -19,15 +19,16 @@ pub use files::{
     CleanupWarning, ConflictSnapshot, RecoveryRequired, WriteError, WriteFailure, WriteSuccess,
 };
 pub use model::{
-    AdverseEvents, CollectionSite, Consumption, DEFAULT_SITE_CODE, DetectedResult, Percentage,
-    Sample, StripResult, Strips, Substance, live_textures, new_sample_id,
+    AdverseEvents, COLOURS, CollectionSite, Consumption, DEFAULT_SITE_CODE, DetectedResult,
+    Percentage, SHAPES, Sample, StripResult, Strips, Substance, live_textures, new_sample_id,
+    pill_texture,
 };
 pub use model::{DEFAULT_PURCHASE_CITY, purchase_cities};
 pub use opus::{MAX_OPUS_BYTES, OpusSource};
 pub use package::{
-    Contact, DailySample, ExportHistoryEntry, ExportRequest, PreparedExport, Spectrum,
-    prepare_daily_samples, prepare_export, prepare_profile_export,
-    prepare_profile_export_with_media, prepare_profile_export_with_opus, prepare_reporting_export,
+    Contact, DailySample, ExportHistoryEntry, ExportRequest, PreparedExport, ReportingBatch,
+    Spectrum, filename_stem, flat_text, prepare_export, prepare_profile_export,
+    prepare_profile_export_with_opus, standard_title,
 };
 pub use photo::Photo;
 pub use profile::{Profile, SiteDefinition};
@@ -87,7 +88,8 @@ const fn invalid(field: &'static str, reason: &'static str) -> ExportError {
     ExportError::InvalidField { field, reason }
 }
 
-fn sha256(bytes: &[u8]) -> String {
+#[must_use]
+pub fn sha256(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     use std::fmt::Write as _;
     let mut digest = String::with_capacity(64);

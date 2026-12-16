@@ -12,7 +12,6 @@ pub(super) const TOOLBAR: Color32 = Color32::from_rgb(236, 243, 252);
 pub(super) const ACCENT_SUBTLE: Color32 = Color32::from_rgb(227, 234, 251);
 pub(super) const CONTACT: Color32 = Color32::from_rgb(244, 247, 255);
 pub(super) const CONTACT_LINE: Color32 = Color32::from_rgb(198, 206, 240);
-pub(super) const BADGE: Color32 = Color32::from_rgb(228, 233, 250);
 pub(super) const BUTTON: Color32 = Color32::from_rgb(247, 250, 255);
 pub(super) const INK: Color32 = Color32::from_rgb(24, 35, 62);
 pub(super) const MUTED: Color32 = Color32::from_rgb(84, 97, 132);

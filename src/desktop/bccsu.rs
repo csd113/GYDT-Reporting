@@ -489,14 +489,6 @@ pub(super) fn publish(
     confirmed: bool,
 ) -> Result<Vec<PathBuf>> {
     require_day(day)?;
-    for sample in samples {
-        if sample.spectrum.is_none() {
-            return Err(format!(
-                "No OPUS snapshot for {}. Enable OPUS and choose its folder, or keep the matching archived spectrum. No CSV rows added.",
-                sample.row.last().map_or("this submission", String::as_str)
-            ).into());
-        }
-    }
     let mut current = Staging::open(folder, day, true)?;
     let mut entries = current.index.entries.clone();
     let mut files = current.files()?;
@@ -517,11 +509,11 @@ pub(super) fn publish(
     let mut written = vec![csv.clone()];
     let mut additions = BTreeMap::new();
     for sample in samples {
-        let (name, bytes) = sample.spectrum.as_ref().ok_or("Missing spectrum.")?;
-        let row = StringRecord::from(sample.row.clone());
+        let (name, bytes) = sample.spectrum();
+        let row = &sample.row;
         let entry = Entry {
             id: sample.id,
-            name: name.clone(),
+            name: name.to_owned(),
             sha256: digest(bytes),
             click: click.into(),
         };
@@ -530,7 +522,7 @@ pub(super) fn publish(
         if let Some(i) = entries.iter().position(|other| other.id == sample.id) {
             let previous = entries.get_mut(i).ok_or("Missing sample identity.")?;
             let old = current.rows.get_mut(i).ok_or("Missing CSV record.")?;
-            if previous.name != *name || previous.sha256 != entry.sha256 {
+            if previous.name != name || previous.sha256 != entry.sha256 {
                 return Err(format!("This sample already owns {}. Restore the same title and spectrum before correcting its result.", previous.name).into());
             }
             // A retry changes only the click time. Preserve the original visit.
@@ -547,7 +539,7 @@ pub(super) fn publish(
                 )
                 .into());
             }
-            *old = row;
+            old.clone_from(row);
             *previous = entry;
         } else {
             if entries
@@ -563,7 +555,7 @@ pub(super) fn publish(
                 // Only reclaim an interrupted install recorded for this same UUID.
                 if !current.pending.as_ref().is_some_and(|index| {
                     index.entries.iter().any(|other| {
-                        other.id == entry.id && other.name == *name && other.sha256 == entry.sha256
+                        other.id == entry.id && other.name == name && other.sha256 == entry.sha256
                     })
                 }) {
                     return Err(
@@ -577,7 +569,7 @@ pub(super) fn publish(
                 additions.insert(target, temporary(&current.state, bytes)?);
             }
             entries.push(entry);
-            current.rows.push(row);
+            current.rows.push(row.clone());
         }
     }
     if let Some(name) = files.first() {

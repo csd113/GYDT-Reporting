@@ -6,7 +6,7 @@ use std::{
     process::Command,
 };
 
-use gydt_results_compiler::{CollectionSite, ExportHistoryEntry, Profile};
+use gydt_results_compiler::{ExportHistoryEntry, Profile};
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
@@ -46,8 +46,7 @@ impl Settings {
     fn for_profile(profile: &Profile) -> Self {
         Self {
             site: Site::default(),
-            codes: [CollectionSite::ExampleEast, CollectionSite::ExampleWest]
-                .map(|site| profile.site(site).code().into()),
+            codes: Site::ALL.map(|site| profile.site(site).code().into()),
             migrated_spectra_numbers: true,
             folder: None,
             folder_day: None,
@@ -148,7 +147,7 @@ impl History {
         Ok(ExportHistoryEntry {
             id: self.id,
             submission_number: self.title.clone(),
-            site: self.site.into(),
+            site: self.site,
             analysis_date: valid_date(&self.day)
                 .ok_or("The saved export history contains an invalid date.")?,
         })
@@ -348,7 +347,7 @@ impl Store {
         }
         if !book.settings.migrated_spectra_numbers {
             for (code, site) in book.settings.codes.iter_mut().zip(Site::ALL) {
-                if code == "009" && profile.site(site.into()).code() == "011" {
+                if code == "009" && profile.site(site).code() == "011" {
                     *code = "011".into();
                 }
             }

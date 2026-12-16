@@ -9,7 +9,7 @@ use std::{
 use eframe::egui;
 use gydt_results_compiler::{
     ConflictSnapshot, Contact, DailySample, ExportRequest, OpusSource, PreparedExport, Profile,
-    Reporting, Spectrum, WriteError, WriteSuccess, prepare_daily_samples, prepare_reporting_export,
+    Reporting, ReportingBatch, Spectrum, WriteError, WriteSuccess,
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 
@@ -30,9 +30,9 @@ pub(super) enum Mode {
 impl Mode {
     pub(super) const fn label(self) -> &'static str {
         match self {
-            Self::Combined => "WordPress Results ZIP and add to BCCSU CSV",
-            Self::WordPress => "WordPress export only",
-            Self::Bccsu => "BCCSU export only",
+            Self::Combined => "WordPress + BCCSU",
+            Self::WordPress => "WordPress only",
+            Self::Bccsu => "BCCSU only",
         }
     }
 }
@@ -75,7 +75,8 @@ impl Click {
 pub(super) struct Selection {
     // Open-tab identities, independent of position and archive sample UUID.
     pub(super) tabs: Vec<u64>,
-    pub(super) wordpress_only: bool,
+    pub(super) mode: Mode,
+    pub(super) skip_draft: bool,
     pub(super) confirmed: bool,
 }
 
@@ -95,7 +96,6 @@ impl Job {
 }
 
 pub(super) struct Destination {
-    pub(super) mode: Mode,
     pub(super) click: Click,
     pub(super) folder: PathBuf,
     pub(super) app_data: Option<PathBuf>,
@@ -364,7 +364,6 @@ pub(super) fn prepare(
         selection,
         drafts,
         &Destination {
-            mode: Mode::WordPress,
             click: Click::now()?,
             folder: folder.to_owned(),
             app_data: None,
@@ -487,18 +486,6 @@ fn export_contact(drafts: &[Draft], skip_draft: bool) -> Result<Contact<'_>> {
     )
 }
 
-fn frozen_spectra(batch: &[DailySample]) -> Vec<Spectrum<'_>> {
-    // Never ask the instrument for a second snapshot in combined mode.
-    // Retain the source handle for the existing destination identity guard.
-    batch
-        .iter()
-        .map(|sample| match &sample.spectrum {
-            Some((name, bytes)) => Spectrum::Original { name, bytes },
-            None => Spectrum::Omit,
-        })
-        .collect()
-}
-
 fn prepare_at(
     selection: &Selection,
     drafts: &mut [Draft],
@@ -526,32 +513,24 @@ fn prepare_at(
         history: &history,
         confirmed_reexports: &confirmed_reexports,
     };
-    let daily = (destination.mode != Mode::WordPress)
-        .then(|| {
-            prepare_daily_samples(
-                &samples,
-                profile,
-                request,
-                opus.as_ref(),
-                &spectra,
-                &reports,
-            )
-        })
+    let batch = ReportingBatch::new(
+        &mut samples,
+        profile,
+        request,
+        opus.as_ref(),
+        &spectra,
+        &reports,
+    )?;
+    let daily = (selection.mode != Mode::WordPress)
+        .then(|| batch.daily_samples())
         .transpose()?;
-    let wordpress = destination.mode != Mode::Bccsu;
+    let wordpress = selection.mode != Mode::Bccsu;
     let mut preparation_error = None;
     let prepared = wordpress.then(|| -> Result<_> {
-        let contact = export_contact(drafts, selection.wordpress_only)?;
-        let frozen = daily.as_deref().map(frozen_spectra);
-        let mut output = prepare_reporting_export(
-            &mut samples,
-            profile,
-            ExportRequest { contact, ..request },
-            opus.as_ref(),
-            frozen.as_deref().unwrap_or(&spectra),
-            &|index| export_photo(drafts, index, destination.use_webp),
-            &reports,
-        )?;
+        let contact = export_contact(drafts, selection.skip_draft)?;
+        let mut output = batch.wordpress(contact, &|index| {
+            export_photo(drafts, index, destination.use_webp)
+        })?;
         let summary = attachment_summary(drafts, &output);
         let retained = if daily.is_some() {
             retain_matching(&mut output, folder)
@@ -657,8 +636,8 @@ fn check_existing(plan: &Plan, profile: &Profile) -> Result<Vec<String>> {
         };
         for draft in &plan.drafts {
             let matches_title = draft.title == existing.submission_number
-                && (standard_title(&draft.title)
-                    || (profile.site(draft.site.into()).token() == existing.site
+                && (gydt_results_compiler::standard_title(&draft.title)
+                    || (profile.site(draft.site).token() == existing.site
                         && draft.analysis_date == existing.analysis_date));
             if matches_title && existing_id != draft.id {
                 return Err(format!("Sample number {} has already been used.", draft.title).into());
@@ -669,31 +648,6 @@ fn check_existing(plan: &Plan, profile: &Profile) -> Result<Vec<String>> {
         }
     }
     Ok(same_sample)
-}
-
-fn standard_title(title: &str) -> bool {
-    let mut parts = title.split('-');
-    let (Some(city), Some(site), Some(year), Some(month), Some(day), Some(serial), None) = (
-        parts.next(),
-        parts.next(),
-        parts.next(),
-        parts.next(),
-        parts.next(),
-        parts.next(),
-        parts.next(),
-    ) else {
-        return false;
-    };
-    [city, site, year, month, day, serial]
-        .into_iter()
-        .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
-        && site.len() == 3
-        && year.len() == 4
-        && month.len() == 2
-        && day.len() == 2
-        && serial.len() >= 3
-        && serial.bytes().any(|byte| byte != b'0')
-        && super::model::valid_date(&format!("{year}-{month}-{day}")).is_some()
 }
 
 pub(super) fn preview(draft: &Draft) -> Option<(String, Option<String>)> {

@@ -53,7 +53,12 @@ pub(super) fn make_sample() -> Result<Draft> {
     draft.shape_other = "Synthetic shape".into();
     draft.used = Some(true);
     draft.effects = Some(false);
-    draft.strips = [Strip::Blank, Strip::Negative, Strip::Blank, Strip::Positive];
+    draft.strips = [
+        Strip::NotUsed,
+        Strip::Negative,
+        Strip::NotUsed,
+        Strip::Positive,
+    ];
     draft.code_word = "SYNTH0001".into();
     draft.notes = "Synthetic sample only.".into();
     draft.channel = Channel::Email;
@@ -651,7 +656,8 @@ fn desktop_exports_exact_sms_with_embedded_and_legacy_profiles() -> Result<()> {
     )?;
     let batch = Batch {
         tabs: vec![0],
-        wordpress_only: false,
+        mode: super::export::Mode::WordPress,
+        skip_draft: false,
         confirmed: false,
     };
     for profile in [Profile::embedded()?, Profile::load(sidecar.path())?] {
@@ -663,7 +669,7 @@ fn desktop_exports_exact_sms_with_embedded_and_legacy_profiles() -> Result<()> {
         draft.notes.clear();
         draft.strips = [
             Strip::Negative,
-            Strip::Blank,
+            Strip::NotUsed,
             Strip::Invalid,
             Strip::Positive,
         ];
@@ -692,7 +698,8 @@ fn combined_contact_resolves_across_tab_orders_and_uses_the_first_title() -> Res
     let catalogue = fixture_profile()?;
     let all = Batch {
         tabs: vec![0, 1],
-        wordpress_only: false,
+        mode: super::export::Mode::WordPress,
+        skip_draft: false,
         confirmed: false,
     };
     for (channel, address, extension) in [
@@ -1117,7 +1124,8 @@ fn opus_batch_preflight_and_immutable_zip_and_sibling() -> Result<()> {
     let mut drafts = [first, second];
     let batch = super::export::Selection {
         tabs: vec![0, 1],
-        wordpress_only: false,
+        mode: super::export::Mode::WordPress,
+        skip_draft: false,
         confirmed: false,
     };
     let export = |drafts: &mut [Draft], opus| {
@@ -1207,7 +1215,8 @@ fn reopened_zip_keeps_exact_spectrum_until_explicit_review() -> Result<()> {
     let zip = destination.path().join("Synthetic-A.zip");
     let batch = super::export::Selection {
         tabs: vec![1],
-        wordpress_only: true,
+        mode: super::export::Mode::WordPress,
+        skip_draft: true,
         confirmed: true,
     };
     let prepare = |draft: &mut Draft, folder| {
@@ -1306,7 +1315,8 @@ fn stage_opus_wordpress_qa() -> Result<()> {
     )?;
     let selection = super::export::Selection {
         tabs: vec![0],
-        wordpress_only: true,
+        mode: super::export::Mode::WordPress,
+        skip_draft: true,
         confirmed: false,
     };
     let prepared = super::export::prepare(
@@ -1384,7 +1394,8 @@ fn linked_visit_contact_follows_actual_source_but_never_an_archive() -> Result<(
     }
     let selection = Selection {
         tabs: vec![app.tabs.get(third).ok_or("Missing third tab")?.token],
-        wordpress_only: false,
+        mode: super::export::Mode::WordPress,
+        skip_draft: false,
         confirmed: false,
     };
     let primary = app.tabs.first_mut().ok_or("Missing primary")?;
@@ -1403,7 +1414,7 @@ fn linked_visit_contact_follows_actual_source_but_never_an_archive() -> Result<(
     primary_for_archive(&mut app, first_id)?;
     assert!(app.export_drafts(&selection).is_err());
     let wordpress = Selection {
-        wordpress_only: true,
+        skip_draft: true,
         ..selection
     };
     assert_eq!(
@@ -1443,7 +1454,8 @@ fn a_different_profile_zip_still_reserves_its_number() -> Result<()> {
     let before = fs::read(&zip)?;
     let selection = super::export::Selection {
         tabs: vec![0],
-        wordpress_only: true,
+        mode: super::export::Mode::WordPress,
+        skip_draft: true,
         confirmed: true,
     };
     let Err(error) = super::export::prepare(
@@ -2125,7 +2137,8 @@ fn interrupted_batch_reserves_only_numbers_whose_zips_were_published() -> Result
         &ctx,
         Selection {
             tabs: app.tabs.iter().map(|tab| tab.token).collect(),
-            wordpress_only: true,
+            mode: super::export::Mode::WordPress,
+            skip_draft: true,
             confirmed: false,
         },
     );
@@ -2163,5 +2176,210 @@ fn interrupted_batch_reserves_only_numbers_whose_zips_were_published() -> Result
 
     let (_, app) = open_app(root.path())?;
     assert_eq!(number_at(&app, 0)?, second_number);
+    Ok(())
+}
+
+#[test]
+fn combined_export_retries_and_packages_the_same_sample_without_contact_details() -> Result<()> {
+    use super::{Dialog, TabOrigin, bccsu, export::Mode};
+    let root = tempfile::tempdir()?;
+    let output = tempfile::tempdir()?;
+    let source = tempfile::tempdir()?;
+    let (ctx, mut app) = open_app(root.path())?;
+    app.profile = std::sync::Arc::new(Profile::embedded()?);
+    let day = super::analysis_day()?;
+    let folder = output.path();
+    assert!(app.book.settings.select_folder(folder.to_owned(), day, day));
+    assert!(app.mode == Mode::Combined);
+    app.dialog = None;
+    let mut draft = make_sample()?;
+    draft.title = format!("3-011-{day}-001");
+    draft.notes = "One, \"two\"\nthree".into();
+    draft.intake.mail_in = true;
+    let id = app
+        .profile
+        .catalogue()
+        .records()
+        .next()
+        .ok_or("Empty catalogue")?
+        .id;
+    draft.expected = Some(Selection::Catalogue(id));
+    draft.rows.last_mut().ok_or("Missing result")?.substance = draft.expected;
+    let spectrum = format!("{}.0", draft.title);
+    let zip = folder.join(format!("{}.zip", draft.title));
+    let address = draft.address.clone();
+    let bytes = b"synthetic spectrum";
+    fs::write(source.path().join(&spectrum), bytes)?;
+    app.book.settings.attach_opus = true;
+    app.book.settings.opus_folder = Some(source.path().to_owned());
+    app.push_tab(&ctx, draft, TabOrigin::Recorded);
+    app.export_active(&ctx);
+    for _ in 0..2 {
+        let event = worker_event(&mut app)?;
+        app.handle_export(&ctx, event);
+    }
+    assert!(app.completion.is_some());
+    let original = fs::read(&zip)?;
+    let reopened = reopen(&zip, &app.profile)?;
+    assert!(reopened.address.is_empty() && reopened.intake.mail_in);
+    assert_eq!(
+        reopened
+            .spectrum
+            .ok_or("Missing archived OPUS")?
+            .bytes
+            .as_ref(),
+        bytes
+    );
+    let data = folder.join(bccsu::DATA);
+    let csv = data.join("testresults.csv");
+    let table = fs::read(&csv)?;
+    assert!(!std::str::from_utf8(&table)?.contains(&address));
+    let mut reader = csv::Reader::from_reader(table.as_slice());
+    let rows = reader.records().collect::<csv::Result<Vec<_>>>()?;
+    let [row] = rows.as_slice() else {
+        return Err("Expected one row".into());
+    };
+    assert_eq!(row.len(), 60);
+    assert_eq!(row.get(8), Some("True"));
+    assert_eq!(row.get(16), Some("Yes"));
+    assert_eq!(row.get(58), Some("One, \"two\"\nthree"));
+    assert_eq!(row.get(59), Some(spectrum.as_str()));
+
+    app.completion = None;
+    app.export_active(&ctx);
+    let Some(Dialog::Repeat(mut selection, _)) = app.dialog.take() else {
+        return Err("Expected re-export confirmation".into());
+    };
+    selection.confirmed = true;
+    app.resume_export(&ctx, selection);
+    for _ in 0..2 {
+        let event = worker_event(&mut app)?;
+        app.handle_export(&ctx, event);
+    }
+    assert!(app.completion.is_some());
+    assert_eq!(fs::read(zip)?, original);
+    assert_eq!(fs::read(&csv)?, table);
+    source.close()?;
+    let package = bccsu::package(folder, day)?;
+    assert_eq!(
+        members(&package)?,
+        [
+            ("testresults.csv".into(), table),
+            (spectrum.clone(), bytes.to_vec())
+        ]
+    );
+    fs::write(data.join(spectrum), b"different bytes")?;
+    assert!(bccsu::package(folder, day).is_err());
+    Ok(())
+}
+
+#[test]
+fn missing_opus_offers_wordpress_for_this_export_only() -> Result<()> {
+    use super::{TabOrigin, export::Mode};
+    let root = tempfile::tempdir()?;
+    let output = tempfile::tempdir()?;
+    let (ctx, mut app) = open_app(root.path())?;
+    super::ui::configure(&ctx);
+    ctx.enable_accesskit();
+    let day = super::analysis_day()?;
+    assert!(
+        app.book
+            .settings
+            .select_folder(output.path().into(), day, day)
+    );
+    app.dialog = None;
+    let mut draft = make_sample()?;
+    draft.title = "Synthetic-001".into();
+    app.push_tab(&ctx, draft, TabOrigin::Recorded);
+    app.export_active(&ctx);
+    assert!(!app.worker.busy(), "An incomplete export started writing");
+    assert!(fs::read_dir(output.path())?.next().is_none());
+    let _ = app_frame(&ctx, &mut app, Vec::new())?;
+    let tree = app_frame(&ctx, &mut app, Vec::new())?;
+    let (_, once) = button(&tree, "WordPress only")?;
+    let _ = click(&ctx, &mut app, once)?;
+    for _ in 0..2 {
+        let event = worker_event(&mut app)?;
+        app.handle_export(&ctx, event);
+    }
+    assert!(app.completion.is_some());
+    assert!(output.path().join("Synthetic-001.zip").is_file());
+    assert!(output.path().join("Synthetic-001.eml").is_file());
+    assert_eq!(fs::read_dir(output.path())?.count(), 2);
+    let tree = app_frame(&ctx, &mut app, Vec::new())?;
+    let (_, next) = button(&tree, "Next sample")?;
+    let _ = click(&ctx, &mut app, next)?;
+    assert!(app.mode == Mode::Combined);
+    assert!(app.completion.is_none());
+    Ok(())
+}
+
+#[test]
+fn retry_does_not_authorize_overwriting_a_result_saved_during_recovery() -> Result<()> {
+    use super::{Dialog, TabOrigin, bccsu, export};
+    let root = tempfile::tempdir()?;
+    let output = tempfile::tempdir()?;
+    let source = tempfile::tempdir()?;
+    let (ctx, mut app) = open_app(root.path())?;
+    app.profile = std::sync::Arc::new(Profile::embedded()?);
+    let day = super::analysis_day()?;
+    let folder = output.path();
+    assert!(app.book.settings.select_folder(folder.to_owned(), day, day));
+    app.dialog = None;
+    let mut draft = make_sample()?;
+    draft.title = format!("3-011-{day}-001");
+    fs::write(
+        source.path().join(format!("{}.0", draft.title)),
+        b"spectrum",
+    )?;
+    app.book.settings.attach_opus = true;
+    app.book.settings.opus_folder = Some(source.path().to_owned());
+    app.push_tab(&ctx, draft.clone(), TabOrigin::Recorded);
+    let data = folder.join(bccsu::DATA);
+    fs::write(&data, b"blocked")?;
+    app.export_active(&ctx);
+    for _ in 0..2 {
+        let event = worker_event(&mut app)?;
+        app.handle_export(&ctx, event);
+    }
+    let Some(Dialog::Partial(job, plan, _)) = app.dialog.take() else {
+        return Err("Expected WordPress to finish and BCCSU to stop".into());
+    };
+    assert!(!plan.wordpress);
+    fs::rename(&data, folder.join("moved"))?;
+
+    // Another operator saves a different result before the first operator retries.
+    draft.notes = "Later correction".into();
+    let selection = export::Selection {
+        mode: export::Mode::Bccsu,
+        confirmed: false,
+        ..job.selection.clone()
+    };
+    let other = export::prepare(
+        &selection,
+        &mut [draft],
+        folder,
+        &[],
+        &app.profile,
+        Some(source.path()),
+    )?;
+    let other_job = export::Job {
+        selection,
+        revisions: job.revisions.clone(),
+    };
+    app.write_plan(&ctx, other_job, other.plan);
+    let _ = worker_event(&mut app)?;
+    let csv = data.join("testresults.csv");
+    let saved = fs::read_to_string(&csv)?;
+    assert!(saved.contains("Later correction"));
+
+    app.write_plan(&ctx, job, plan);
+    let event = worker_event(&mut app)?;
+    assert_eq!(
+        fs::read_to_string(csv)?,
+        saved,
+        "Retry overwrote a newer result"
+    );
+    assert!(matches!(event, export::Event::Repeat(..)));
     Ok(())
 }
