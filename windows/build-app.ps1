@@ -41,12 +41,19 @@ $cargoHome = if ($env:CARGO_HOME) {
 }
 $privateRoots = @($root, $profile, $cargoHome)
 $remaps = @()
+# Rust remaps do not cover __FILE__ in C dependencies (including AWS-LC).
+# clang-cl targets the same MSVC ABI and supports file-prefix maps.
+$clang = (Get-Command clang-cl.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+$nativeMaps = @()
 foreach ($entry in @(
     @{ Path = $profile; Public = '/build-home/' },
     @{ Path = $cargoHome; Public = '/cargo/' },
     @{ Path = $root; Public = '/gydt-source/' }
 ) | Sort-Object -Property { $_.Path.Length }) {
     $native = $entry.Path.TrimEnd('\', '/')
+    foreach ($prefix in @($native, $native.Replace('\', '/'))) {
+        $nativeMaps += '"/clang:-ffile-prefix-map=' + $prefix + '=' + $entry.Public.TrimEnd('/') + '"'
+    }
     $remaps += "--remap-path-prefix=$native\=$($entry.Public)"
     $remaps += "--remap-path-prefix=$($native.Replace('\', '/'))/=$($entry.Public)"
 }
@@ -54,6 +61,9 @@ $remaps += '--remap-path-scope=object'
 
 # Cargo's encoded form preserves spaces in a Windows home or workspace path.
 # Apply the remaps to dependencies as well as the app.
+$originalCC = $env:CC_x86_64_pc_windows_msvc
+$originalFlags = $env:CFLAGS_x86_64_pc_windows_msvc
+$originalEscaping = $env:CC_SHELL_ESCAPED_FLAGS
 $originalEncoded = $env:CARGO_ENCODED_RUSTFLAGS
 $existing = if ($null -ne $originalEncoded) {
     $originalEncoded.Split([char]31)
@@ -65,9 +75,15 @@ $existing = if ($null -ne $originalEncoded) {
 $env:CARGO_ENCODED_RUSTFLAGS = (@($existing | Where-Object { $_ }) + $remaps) -join [char]31
 Push-Location -LiteralPath $root
 try {
+    $env:CC_x86_64_pc_windows_msvc = $clang
+    $env:CC_SHELL_ESCAPED_FLAGS = '1'
+    $env:CFLAGS_x86_64_pc_windows_msvc = (@($originalFlags) + $nativeMaps) -join ' '
     cargo build --release --locked --no-default-features --target $triple --bin gydt-results-compiler --target-dir $target
     if ($LASTEXITCODE -ne 0) { throw 'The Windows build failed.' }
 } finally {
+    $env:CC_x86_64_pc_windows_msvc = $originalCC
+    $env:CFLAGS_x86_64_pc_windows_msvc = $originalFlags
+    $env:CC_SHELL_ESCAPED_FLAGS = $originalEscaping
     Pop-Location
     $env:CARGO_ENCODED_RUSTFLAGS = $originalEncoded
 }

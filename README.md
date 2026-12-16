@@ -91,7 +91,7 @@ Use the pinned Rust toolchain and run `cargo test --locked`. The approved
 profile lives in `data/embedded-profile/`. Keep staff records and settings
 out of this repository.
 
-- Windows x64 (Visual C++ x64 tools and Windows SDK required) —
+- Windows x64 (Visual C++ x64 tools, Windows SDK and clang-cl on PATH) —
   `pwsh -File ./windows/build-app.ps1 -OutputPath ./GYDT-windows-x64.zip`
 - Apple Silicon — `./macos/build-app.sh ./GYDT-macos-arm64.zip`
 
