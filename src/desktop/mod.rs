@@ -5,6 +5,7 @@ mod export;
 mod model;
 mod store;
 mod ui;
+mod updates;
 #[cfg(target_os = "windows")]
 mod webcam;
 #[cfg(target_os = "windows")]
@@ -78,7 +79,8 @@ pub(super) fn run() -> Result<()> {
             #[cfg(target_os = "macos")]
             cc.egui_ctx
                 .send_viewport_cmd(egui::ViewportCommand::SetTheme(egui::SystemTheme::Light));
-            let app = App::new(&cc.egui_ctx, store, book, records, profile, &orbit);
+            let mut app = App::new(&cc.egui_ctx, store, book, records, profile, &orbit);
+            app.updates = updates::Notice::start(&cc.egui_ctx);
             Ok(Box::new(app))
         }),
     )
@@ -237,6 +239,8 @@ struct App {
     sequence: Sequence,
     tabs: Vec<Tab>,
     next_tab_token: u64,
+    reveal_tab: Option<u64>,
+    updates: updates::Notice,
     active: Option<usize>,
     dialog: Option<Dialog>,
     settings: Option<SettingsPane>,
@@ -276,6 +280,8 @@ impl App {
             sequence: Sequence::default(),
             tabs: Vec::new(),
             next_tab_token: 0,
+            reveal_tab: None,
+            updates: updates::Notice::default(),
             active: None,
             dialog: None,
             settings: None,
@@ -529,6 +535,7 @@ impl App {
         }
         self.tabs
             .push(Tab::new(ctx, self.next_tab_token, draft, origin));
+        self.reveal_tab = Some(self.next_tab_token);
         self.next_tab_token = self.next_tab_token.wrapping_add(1);
         self.select_tab(ctx, self.tabs.len() - 1);
     }
@@ -1090,7 +1097,8 @@ impl App {
             drafts,
             export::Destination {
                 folder,
-                app_data: self.store.data_folder().to_owned(),
+                app_data: Some(self.store.data_folder().to_owned()),
+                use_webp: self.book.settings.use_webp,
                 opus_folder,
             },
             self.book.history.clone(),

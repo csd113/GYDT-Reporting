@@ -44,7 +44,8 @@ impl Job {
 
 pub(super) struct Destination {
     pub(super) folder: PathBuf,
-    pub(super) app_data: PathBuf,
+    pub(super) app_data: Option<PathBuf>,
+    pub(super) use_webp: bool,
     pub(super) opus_folder: Option<PathBuf>,
 }
 
@@ -130,11 +131,9 @@ impl Worker {
             let result = prepare_at(
                 &job.selection,
                 &mut drafts,
-                &destination.folder,
+                &destination,
                 &history,
                 &profile,
-                destination.opus_folder.as_deref(),
-                Some(&destination.app_data),
             );
             Event::Prepared(job, drafts, result)
         })
@@ -246,23 +245,27 @@ pub(super) fn prepare(
     prepare_at(
         selection,
         drafts,
-        folder,
+        &Destination {
+            folder: folder.to_owned(),
+            app_data: None,
+            opus_folder: opus_folder.map(Path::to_owned),
+            use_webp: false,
+        },
         history,
         profile,
-        opus_folder,
-        None,
     )
 }
 
 fn prepare_at(
     selection: &Selection,
     drafts: &mut [Draft],
-    folder: &Path,
+    destination: &Destination,
     history: &[History],
     profile: &Profile,
-    opus_folder: Option<&Path>,
-    app_data: Option<&Path>,
 ) -> Result<Prepared> {
+    let folder = destination.folder.as_path();
+    let app_data = destination.app_data.as_deref();
+    let opus_folder = destination.opus_folder.as_deref();
     let recipient = if selection.wordpress_only {
         None
     } else {
@@ -337,7 +340,14 @@ fn prepare_at(
                 })?
                 .photo
                 .as_ref()
-                .map(super::model::PhotoCopy::prepare)
+                .map(|copy| {
+                    let photo = copy.prepare()?;
+                    if destination.use_webp {
+                        photo.into_webp()
+                    } else {
+                        Ok(photo)
+                    }
+                })
                 .transpose()
         },
     )?;

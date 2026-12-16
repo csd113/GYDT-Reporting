@@ -293,9 +293,13 @@ impl PhotoCopy {
             .bytes()
             .map_err(|_| gydt_results_compiler::ExportError::InvalidField {
                 field: "photo",
-                reason: "The saved JPEG is unreadable. Choose it again.",
+                reason: "The saved photo is unreadable. Choose it again.",
             })?;
-        Photo::from_jpeg_bytes(&self.extension, bytes)
+        if self.extension == "webp" {
+            Photo::from_archive(&self.extension, bytes)
+        } else {
+            Photo::from_jpeg_bytes(&self.extension, bytes)
+        }
     }
 }
 

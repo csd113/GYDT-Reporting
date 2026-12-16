@@ -7,6 +7,8 @@ use std::{
 };
 
 use gamut_core::{Cmyk8, DecodeImage, Gray8, Rgb8};
+use image::{DynamicImage, ImageFormat, metadata::Orientation};
+use oxiarc_jpeg::{DecodeLimits, DecodeOptions, Decoder, EntropyCoding, PixelFormat};
 
 use crate::{ExportError, invalid};
 
@@ -15,7 +17,8 @@ const MAX_SIDE: u32 = 4096;
 const MAX_PIXELS: u32 = 8_388_608;
 
 pub struct Photo {
-    pub(crate) bytes: Vec<u8>,
+    bytes: Vec<u8>,
+    format: ImageFormat,
 }
 
 impl Photo {
@@ -61,17 +64,121 @@ impl Photo {
             return Err(invalid("photo", "Choose a JPEG up to 4 MiB."));
         }
         validate(&bytes, Metadata::Camera)?;
-        Ok(Self { bytes })
+        Ok(Self {
+            bytes,
+            format: ImageFormat::Jpeg,
+        })
+    }
+
+    /// Read one metadata-free photo from a results ZIP.
+    ///
+    /// # Errors
+    /// Rejects mismatched formats, invalid containers and images over the limits.
+    pub fn from_archive(extension: &str, bytes: Vec<u8>) -> Result<Self, ExportError> {
+        if bytes.len() > MAX_PHOTO {
+            return Err(invalid("photo", "The photo exceeds 4 MiB."));
+        }
+        let format = match extension {
+            "jpg" => {
+                validate(&bytes, Metadata::Importer)?;
+                ImageFormat::Jpeg
+            }
+            "webp" => {
+                decode_webp(&bytes).ok_or_else(|| invalid("photo", "Invalid or oversized WebP photo."))?;
+                ImageFormat::WebP
+            }
+            _ => return Err(invalid("photo", "Unsupported photo extension.")),
+        };
+        Ok(Self { bytes, format })
+    }
+
+    pub(crate) fn extension(&self) -> &'static str {
+        if self.format == ImageFormat::WebP {
+            "webp"
+        } else {
+            "jpg"
+        }
+    }
+
+    /// Decode display pixels before discarding private camera metadata.
+    #[must_use]
+    pub fn display_pixels(bytes: &[u8]) -> Option<DynamicImage> {
+        if bytes.starts_with(b"RIFF") {
+            return decode_webp(bytes);
+        }
+        if bytes.len() > MAX_PHOTO {
+            return None;
+        }
+        let mut orientation = None;
+        let frame = check_segments(bytes, |marker, payload, _| {
+            if marker == 0xe1 && orientation.is_none()
+                && let Some(exif) = payload.strip_prefix(b"Exif\0\0")
+            {
+                orientation = Orientation::from_exif_chunk(exif);
+            }
+            Some(())
+        })?;
+        if !valid_size(frame.width.into(), frame.height.into()) {
+            return None;
+        }
+        let mut pixels = if frame.arithmetic {
+            arithmetic_pixels(bytes)?
+        } else {
+            image::load_from_memory_with_format(bytes, ImageFormat::Jpeg).ok()?
+        };
+        if let Some(transform) = orientation {
+            pixels.apply_orientation(transform);
+        }
+        Some(pixels)
+    }
+
+    /// Encode full-resolution RGB pixels only. A reopened WebP is already ready.
+    ///
+    /// # Errors
+    /// Returns an error if the image cannot be converted within the photo limit.
+    pub fn into_webp(self) -> Result<Self, ExportError> {
+        if self.format == ImageFormat::WebP {
+            return Ok(self);
+        }
+        let failed = || invalid("photo", "Could not convert the photo to WebP.");
+        let rgb = Self::display_pixels(&self.bytes)
+            .ok_or_else(failed)?
+            .into_rgb8();
+        let mut bytes = Vec::new();
+        image::codecs::webp::WebPEncoder::new_lossless(&mut bytes)
+            .encode(
+                rgb.as_raw(),
+                rgb.width(),
+                rgb.height(),
+                image::ExtendedColorType::Rgb8,
+            )
+            .map_err(|_| failed())?;
+        if bytes.len() > MAX_PHOTO {
+            return Err(invalid("photo", "WebP exceeds 4 MiB. Choose a smaller photo or disable WebP."));
+        }
+        Ok(Self {
+            bytes,
+            format: ImageFormat::WebP,
+        })
+    }
+
+    /// Return the original JPEG or WebP snapshot.
+    #[must_use]
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
     }
 
     /// Returns the original bytes without modifying or re-encoding them.
     #[must_use]
     pub fn into_jpeg_bytes(self) -> Vec<u8> {
-        self.bytes
+        self.into_bytes()
     }
 
     /// Prepare only the ZIP member. Keep the source snapshot and its scan bytes intact.
     pub(crate) fn for_import(&self) -> Result<Cow<'_, [u8]>, ExportError> {
+        if self.format == ImageFormat::WebP {
+            return Ok(Cow::Borrowed(&self.bytes));
+        }
         let mut seen_jfif = false;
         let mut copy: Option<Vec<u8>> = None;
         let mut next = 0;
@@ -93,6 +200,81 @@ impl Photo {
         copy.extend_from_slice(self.bytes.get(next..).ok_or_else(framing_error)?);
         validate(&copy, Metadata::Importer)?;
         Ok(Cow::Owned(copy))
+    }
+}
+
+fn valid_size(width: u32, height: u32) -> bool {
+    (1..=MAX_SIDE).contains(&width) && (1..=MAX_SIDE).contains(&height)
+        && width * height <= MAX_PIXELS
+}
+
+fn decode_webp(bytes: &[u8]) -> Option<DynamicImage> {
+    // Exactly one simple bitstream, including RIFF's mandatory zero padding.
+    // Reject VP8X (metadata or animation), extra chunks and trailing data.
+    if bytes.len() > MAX_PHOTO || !bytes.starts_with(b"RIFF")
+        || !matches!(bytes.get(8..16)?, b"WEBPVP8 " | b"WEBPVP8L")
+    {
+        return None;
+    }
+    let size = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?) as usize;
+    let chunk = u32::from_le_bytes(bytes.get(16..20)?.try_into().ok()?) as usize;
+    if size != bytes.len() - 8 || chunk > MAX_PHOTO || 20 + chunk + chunk % 2 != bytes.len()
+        || (chunk % 2 != 0 && bytes.last() != Some(&0))
+    {
+        return None;
+    }
+    let reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), ImageFormat::WebP);
+    let (width, height) = reader.into_dimensions().ok()?;
+    if !valid_size(width, height) {
+        return None;
+    }
+    image::load_from_memory_with_format(bytes, ImageFormat::WebP).ok()
+}
+
+fn arithmetic_pixels(bytes: &[u8]) -> Option<image::DynamicImage> {
+    let options = DecodeOptions {
+        limits: DecodeLimits {
+            max_width: 4096,
+            max_height: 4096,
+            max_pixels: 8_388_608,
+            max_output_bytes: 32 * 1024 * 1024,
+            max_input_bytes: MAX_PHOTO as u64,
+            ..DecodeLimits::strict()
+        },
+        ..DecodeOptions::default()
+    };
+    let mut decoder = Decoder::with_options(bytes, options);
+    let info = decoder.read_info().ok()?;
+    if info.entropy != EntropyCoding::Arithmetic {
+        return None;
+    }
+    let pixels = decoder.decode().ok()?;
+    let (width, height) = (info.scaled_width, info.scaled_height);
+    match info.pixel_format() {
+        PixelFormat::L8 => {
+            image::GrayImage::from_raw(width, height, pixels).map(image::DynamicImage::ImageLuma8)
+        }
+        PixelFormat::Rgb8 => {
+            image::RgbImage::from_raw(width, height, pixels).map(image::DynamicImage::ImageRgb8)
+        }
+        PixelFormat::Cmyk8 => {
+            // The attachment contract excludes Adobe APP14. Use the unprofiled
+            // CMYK channels directly for the display conversion.
+            let (pixels, []) = pixels.as_chunks::<4>() else {
+                return None;
+            };
+            let rgb = pixels
+                .iter()
+                .flat_map(|&[c, m, y, k]| {
+                    [c, m, y].map(|ink| {
+                        let light = u16::from(255 - ink) * u16::from(255 - k);
+                        u8::try_from((light + 127) / 255).unwrap_or(255)
+                    })
+                })
+                .collect();
+            image::RgbImage::from_raw(width, height, rgb).map(image::DynamicImage::ImageRgb8)
+        }
+        _ => None,
     }
 }
 
@@ -124,12 +306,7 @@ fn validate(bytes: &[u8], metadata: Metadata) -> Result<(), ExportError> {
     })
     .ok_or_else(framing_error)?;
     let (width, height) = (u32::from(frame.width), u32::from(frame.height));
-    if width == 0
-        || height == 0
-        || width > MAX_SIDE
-        || height > MAX_SIDE
-        || width * height > MAX_PIXELS
-    {
+    if !valid_size(width, height) {
         return Err(invalid(
             "photo",
             "The JPEG exceeds the supported dimensions.",

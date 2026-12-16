@@ -6,7 +6,6 @@ use eframe::egui::{
     UiBuilder, vec2,
 };
 use gydt_results_compiler::{Catalogue, Profile, live_textures};
-use oxiarc_jpeg::{DecodeLimits, DecodeOptions, Decoder, EntropyCoding, PixelFormat};
 
 use super::{
     APP_NAME, App, CloseWarning, Completion, Dialog, DiscardTab, SettingsPane, Tab, TabOrigin,
@@ -67,62 +66,11 @@ pub(super) fn thumbnail(ctx: &Context, photo: &PhotoCopy) -> Option<egui::Textur
 }
 
 pub(super) fn thumbnail_pixels(bytes: &[u8]) -> Option<image::RgbaImage> {
-    let decoded = image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg)
-        .ok()
-        .or_else(|| arithmetic_preview(bytes))?;
+    let decoded = gydt_results_compiler::Photo::display_pixels(bytes)?;
     if decoded.width() <= 240 && decoded.height() <= 200 {
         Some(decoded.into_rgba8())
     } else {
         Some(decoded.thumbnail(240, 200).into_rgba8())
-    }
-}
-
-fn arithmetic_preview(bytes: &[u8]) -> Option<image::DynamicImage> {
-    // This fallback only makes display pixels. The original attachment still
-    // goes through the existing engine and keeps its original bytes.
-    let options = DecodeOptions {
-        limits: DecodeLimits {
-            max_width: 4096,
-            max_height: 4096,
-            max_pixels: 8_388_608,
-            max_output_bytes: 32 * 1024 * 1024,
-            max_input_bytes: super::model::MAX_JPEG,
-            ..DecodeLimits::strict()
-        },
-        ..DecodeOptions::default()
-    };
-    let mut decoder = Decoder::with_options(bytes, options);
-    let info = decoder.read_info().ok()?;
-    if info.entropy != EntropyCoding::Arithmetic {
-        return None;
-    }
-    let pixels = decoder.decode().ok()?;
-    let (width, height) = (info.scaled_width, info.scaled_height);
-    match info.pixel_format() {
-        PixelFormat::L8 => {
-            image::GrayImage::from_raw(width, height, pixels).map(image::DynamicImage::ImageLuma8)
-        }
-        PixelFormat::Rgb8 => {
-            image::RgbImage::from_raw(width, height, pixels).map(image::DynamicImage::ImageRgb8)
-        }
-        PixelFormat::Cmyk8 => {
-            // The attachment contract excludes Adobe APP14. Use the unprofiled
-            // CMYK channels directly for the display conversion.
-            let (pixels, []) = pixels.as_chunks::<4>() else {
-                return None;
-            };
-            let rgb = pixels
-                .iter()
-                .flat_map(|&[c, m, y, k]| {
-                    [c, m, y].map(|ink| {
-                        let light = u16::from(255 - ink) * u16::from(255 - k);
-                        u8::try_from((light + 127) / 255).unwrap_or(255)
-                    })
-                })
-                .collect();
-            image::RgbImage::from_raw(width, height, rgb).map(image::DynamicImage::ImageRgb8)
-        }
-        _ => None,
     }
 }
 
@@ -287,6 +235,7 @@ pub(super) fn substances(catalogue: &Catalogue) -> Vec<SubstanceChoice> {
 pub(super) enum SettingsSection {
     Location,
     Export,
+    Experimental,
 }
 
 impl App {
@@ -477,19 +426,22 @@ impl App {
                     vec2(width, 40.0),
                     Layout::left_to_right(Align::Min),
                     |ui| {
-                        let tabs = ui
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let mut tabs = ui
                             .allocate_ui_with_layout(
-                                vec2(width - 46.0, 40.0),
+                                vec2((width - 100.0).max(1.0), 40.0),
                                 Layout::left_to_right(Align::Min),
                                 |ui| {
                                     ScrollArea::horizontal()
                                         .id_salt("sample-tabs")
+                                        .animated(false)
                                         .auto_shrink([false, false])
                                         .show(ui, |ui| self.sample_tabs(ui))
                                         .inner
                                 },
                             )
                             .inner;
+                        self.sample_menu(ui, &mut tabs);
                         let gear = gear_button(ui).clicked();
                         (tabs, gear)
                     },
@@ -515,7 +467,7 @@ impl App {
         }
     }
 
-    fn title_bar(&self, ui: &mut Ui) {
+    fn title_bar(&mut self, ui: &mut Ui) {
         let inset = if cfg!(target_os = "macos") {
             82.0
         } else {
@@ -546,21 +498,26 @@ impl App {
                         ui.spacing_mut().item_spacing.x = 12.0;
                         ui.add(Image::new(&self.orbit).fit_to_exact_size(vec2(32.0, 32.0)));
                         ui.label(bold(APP_NAME, 20.0));
+                        self.updates.show(ui);
                     },
                 );
             },
         );
     }
 
-    fn sample_tabs(&self, ui: &mut Ui) -> TabAction {
+    fn sample_tabs(&mut self, ui: &mut Ui) -> TabAction {
+        let reveal = self.reveal_tab.take();
         ui.spacing_mut().item_spacing.x = 4.0;
         let mut action = TabAction::None;
         let labels = tab_labels(&self.tabs);
         for (index, (tab, text)) in self.tabs.iter().zip(&labels).enumerate() {
             let selected = self.active == Some(index) && !self.show_settings;
-            let (select, close) = ui
-                .push_id(tab.token, |ui| sample_tab(ui, text, tab, selected))
-                .inner;
+            let item = ui.push_id(tab.token, |ui| sample_tab(ui, text, tab, selected));
+            // Consume this request inside the strip, including the close button.
+            if selected && reveal == Some(tab.token) {
+                ui.scroll_to_rect(item.response.rect, None);
+            }
+            let (select, close) = item.inner;
             if select {
                 action = TabAction::Select(index);
             }
@@ -568,6 +525,10 @@ impl App {
                 action = TabAction::Close(index);
             }
         }
+        action
+    }
+
+    fn sample_menu(&self, ui: &mut Ui, action: &mut TabAction) {
         ui.scope(|ui| {
             let corner = egui::CornerRadius {
                 nw: 8,
@@ -581,6 +542,7 @@ impl App {
             widget.bg_stroke = Stroke::new(1.0_f32, BORDER);
             ui.spacing_mut().interact_size.y = 40.0;
             ui.menu_button(bold("+", 19.0), |ui| {
+                ui.set_min_width(210.0);
                 for (text, enabled, next) in [
                     ("New sample", true, TabAction::New(false)),
                     (
@@ -590,13 +552,16 @@ impl App {
                     ),
                 ] {
                     if ui.add_enabled(enabled, Button::new(text)).clicked() {
-                        action = next;
+                        *action = next;
                         ui.close();
                     }
                 }
                 ui.separator();
-                if self.tabs.len() > 1 && ui.button("Export open samples…").clicked() {
-                    action = TabAction::Batch;
+                if ui
+                    .add_enabled(self.tabs.len() > 1, Button::new("Export open samples…"))
+                    .clicked()
+                {
+                    *action = TabAction::Batch;
                     ui.close();
                 }
                 hint(ui, "Drop an exported ZIP to reopen it.");
@@ -604,7 +569,6 @@ impl App {
             .response
             .on_hover_text("Sample actions");
         });
-        action
     }
 
     fn footer(&self, ui: &mut Ui, enabled: bool) -> bool {
@@ -1488,7 +1452,7 @@ fn draw_empty_photo(painter: &egui::Painter, rect: egui::Rect, attached: bool) {
         rect.center() + vec2(0.0, 29.0),
         egui::Align2::CENTER_CENTER,
         if attached {
-            "JPEG attached"
+            "Photo attached"
         } else {
             "(no image)"
         },
@@ -2504,6 +2468,7 @@ fn settings_sidebar(ui: &mut Ui, height: f32, active: SettingsSection) -> Option
             for (section, label) in [
                 (SettingsSection::Location, "Location"),
                 (SettingsSection::Export, "Export"),
+                (SettingsSection::Experimental, "Experimental"),
             ] {
                 let selected = active == section;
                 let color = if selected { DEEP_INDIGO } else { INK };
@@ -2578,6 +2543,10 @@ fn settings_sections(
                     settings.cameras.clear();
                 }
             }
+            ui.separator();
+            let experimental = ui.label(bold("Experimental", 16.0));
+            ui.checkbox(&mut settings.draft.use_webp, "Use WebP for photos");
+            hint(ui, "Exports lossless WebP instead of JPEG. The 4 MiB photo limit still applies.");
             if let Some(error) = &settings.error {
                 ui.label(RichText::new(error).color(INVALID));
             }
@@ -2586,6 +2555,7 @@ fn settings_sections(
                 match selected {
                     SettingsSection::Location => location.scroll_to_me(Some(Align::Min)),
                     SettingsSection::Export => export.scroll_to_me(Some(Align::Min)),
+                    SettingsSection::Experimental => experimental.scroll_to_me(Some(Align::Min)),
                 }
             }
             if choose {

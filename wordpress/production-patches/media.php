@@ -20,7 +20,7 @@ final class MediaFiles
     public static function name(Package $package, bool $spectrum): string
     {
         $stem = Package::filenameStem($package->data['submission_number']);
-        $ext = $spectrum ? '.0' : '.jpg';
+        $ext = $spectrum ? '.0' : Package::photoExtension($package->photo);
         $name = $stem . $ext;
         // Keep the verified ZIP member and submission number intact. Use a stable
         // storage alias only where core would rename this custom title.

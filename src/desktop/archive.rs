@@ -17,7 +17,7 @@ use zip::{CompressionMethod, ZipArchive, read::ZipFile};
 
 use super::model::{
     COLOURS, Channel, Draft, MAX_JPEG, PhotoCopy, Result, ResultRow, SHAPES, Selection, Site,
-    Strip, digest, filename_stem, flat_text, invalid, parse_range, photo_ext, pill_texture,
+    Strip, digest, filename_stem, flat_text, invalid, parse_range, pill_texture,
     valid_date,
 };
 
@@ -44,6 +44,13 @@ pub(super) fn read_file(path: &Path, max: u64, description: &str) -> Result<Vec<
     Ok(bytes)
 }
 
+fn photo_ext(name: &str) -> Option<&str> {
+    match name.rsplit_once('.')?.1 {
+        ext @ ("jpg" | "webp") => Some(ext),
+        _ => None,
+    }
+}
+
 pub(super) fn reopen(path: &Path, profile: &Profile) -> Result<Draft> {
     let (mut members, id, manifest) = validated_members(path)?;
     if manifest.catalogue_version != profile.catalogue().version() {
@@ -61,13 +68,13 @@ pub(super) fn reopen(path: &Path, profile: &Profile) -> Result<Draft> {
         .find(|name| photo_ext(name).is_some())
         .cloned()
         .map(|name| {
-            let extension = photo_ext(&name).ok_or("The package photo must be a JPEG.")?;
+            let extension = photo_ext(&name).ok_or("The package photo must be JPEG or WebP.")?;
             if name != format!("{stem}.{extension}") {
                 return Err("The sample photo name doesn't match the submission number.".into());
             }
             let bytes = members.remove(&name).ok_or("Missing photo member.")?;
-            let validated = gydt_results_compiler::Photo::from_jpeg_bytes(extension, bytes)?;
-            let photo = PhotoCopy::new(&name, extension, &validated.into_jpeg_bytes());
+            let validated = gydt_results_compiler::Photo::from_archive(extension, bytes)?;
+            let photo = PhotoCopy::new(&name, extension, &validated.into_bytes());
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>(photo)
         })
         .transpose()?;

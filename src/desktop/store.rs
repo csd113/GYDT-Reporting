@@ -23,6 +23,8 @@ pub(super) struct Settings {
     #[serde(default)]
     pub(super) attach_opus: bool,
     #[serde(default)]
+    pub(super) use_webp: bool,
+    #[serde(default)]
     pub(super) opus_folder: Option<PathBuf>,
     #[serde(default)]
     pub(super) webcam_enabled: bool,
@@ -43,6 +45,7 @@ impl Settings {
             folder: None,
             folder_day: None,
             attach_opus: false,
+            use_webp: false,
             opus_folder: None,
             webcam_enabled: false,
             #[cfg(target_os = "windows")]
@@ -86,6 +89,9 @@ impl Settings {
         }
         if edited.attach_opus != original.attach_opus {
             next.attach_opus = edited.attach_opus;
+        }
+        if edited.use_webp != original.use_webp {
+            next.use_webp = edited.use_webp;
         }
         if edited.opus_folder != original.opus_folder {
             next.opus_folder.clone_from(&edited.opus_folder);

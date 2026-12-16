@@ -1,0 +1,181 @@
+diff --git a/contract.php b/contract.php
+--- a/contract.php
++++ b/contract.php
+@@ -97,1 +97,1 @@
+-                default => 'Sample JPEG entry',
++                default => 'Sample photo entry',
+@@ -135,1 +135,2 @@
+-                if (pathinfo($name, PATHINFO_FILENAME) !== $stem) {
++                $photo = $content[$name];
++                if ($name !== $stem . self::photoExtension($photo)) {
+@@ -138,2 +139,5 @@
+-                $photo = $content[$name];
+-                self::validatePhoto($photo);
++                if (self::photoMime($photo) === 'image/webp') {
++                    self::validateWebp($photo);
++                } else {
++                    self::validatePhoto($photo);
++                }
+@@ -330,1 +334,52 @@
+-    public static function filenameStem(string $title): string
++    // Only used for submitted bytes. Both branches must pass strict decoding
++    // before the package can reach upload preflight.
++    public static function photoMime(string $bytes): string
++    {
++        return str_starts_with($bytes, 'RIFF') ? 'image/webp' : 'image/jpeg';
++    }
++
++    public static function photoExtension(string $bytes): string
++    {
++        return self::photoMime($bytes) === 'image/webp' ? '.webp' : '.jpg';
++    }
++
++    private static function validateWebp(string $bytes): void
++    {
++        // One simple VP8 or VP8L chunk. Reject VP8X, metadata, animation,
++        // additional chunks, nonzero padding and bytes outside the RIFF.
++        $length = strlen($bytes);
++        if ($length < 25 || $length > Archive::MAX_PHOTO
++            || !in_array(substr($bytes, 8, 8), ['WEBPVP8 ', 'WEBPVP8L'], true)
++            || unpack('V', $bytes, 4)[1] !== $length - 8) {
++            throw new Rejection('The WebP photo must contain one image without metadata.');
++        }
++        $size = unpack('V', $bytes, 16)[1];
++        if (20 + $size + ($size % 2) !== $length || ($size % 2 && $bytes[-1] !== "\0")) {
++            throw new Rejection('Invalid WebP photo length or padding.');
++        }
++        $info = @getimagesizefromstring($bytes);
++        if (!$info || $info[2] !== IMAGETYPE_WEBP || $info['mime'] !== 'image/webp'
++            || min($info[0], $info[1]) < 1 || max($info[0], $info[1]) > 4096
++            || $info[0] * $info[1] > 8388608) {
++            throw new Rejection('The WebP photo is invalid or exceeds the supported dimensions.');
++        }
++        if (!function_exists('imagecreatefromstring') || !function_exists('imagetypes')
++            || !defined('IMG_WEBP') || !(imagetypes() & IMG_WEBP)) {
++            throw new Rejection('The server needs PHP GD with WebP support for this photo.');
++        }
++        $warning = false;
++        set_error_handler(static function () use (&$warning): bool {
++            $warning = true;
++            return true;
++        });
++        try {
++            $image = imagecreatefromstring($bytes);
++        } finally {
++            restore_error_handler();
++        }
++        if ($warning || !$image || imagesx($image) !== $info[0] || imagesy($image) !== $info[1]) {
++            throw new Rejection('The WebP photo could not be decoded completely.');
++        }
++    }
++
++    public static function filenameStem(string $title): string
+diff --git a/zip.php b/zip.php
+--- a/zip.php
++++ b/zip.php
+@@ -128,1 +128,1 @@
+-                } elseif (!$photo && preg_match('/\A[A-Za-z0-9][A-Za-z0-9 _.-]{0,79}\.(?i:jpe?g)\z/D', $name)) {
++                } elseif (!$photo && preg_match('/\A[A-Za-z0-9][A-Za-z0-9 _.-]{0,79}\.(?:jpg|webp)\z/D', $name)) {
+diff --git a/import.php b/import.php
+--- a/import.php
++++ b/import.php
+@@ -117,2 +117,2 @@
+-                || wp_check_filetype(MediaFiles::name($package, false))['type'] !== 'image/jpeg')) {
+-            throw new Rejection('The photo is over the site’s size limit or JPEGs are disabled. No draft was saved.');
++                || wp_check_filetype(MediaFiles::name($package, false))['type'] !== Package::photoMime($package->photo))) {
++            throw new Rejection('The photo exceeds the site’s size limit or its format is disabled. No draft was saved.');
+@@ -127,1 +127,3 @@
+-        return [self::acfValues($package->data), $localExport->format('Y-m-d H:i:s')];
++        $fields = self::acfValues($package->data);
++        $fields['expected'] = self::expectedField($package->data);
++        return [$fields, $localExport->format('Y-m-d H:i:s')];
+@@ -188,1 +190,41 @@
+-    private static function acfValues(array $data): array
++    private static function expectedField(array $data): array
++    {
++        // Only active draft fields can supply the site's ACF key and option values.
++        $fields = [];
++        foreach (acf_get_field_groups(['post_type' => 'results', 'post_status' => 'draft', 'post_id' => 0]) as $group) {
++            foreach (acf_get_fields($group) ?: [] as $field) {
++                if (($field['name'] ?? null) === 'expected') {
++                    $fields[] = $field;
++                }
++            }
++        }
++        // Package validation and catalogue lookup already ran for every row.
++        // Only a catalogue identity can match. Never compare labels or strips.
++        $id = $data['expected_substance'];
++        $matched = !in_array($id, ['other', 'unknown'], true)
++            && in_array($id, array_column($data['results'], 'substance'), true);
++
++        $field = $fields[0] ?? [];
++        if (count($fields) !== 1 || empty($field['key']) || !empty($field['readonly'])
++            || !empty($field['multiple']) || !empty($field['disabled'])) {
++            throw new Rejection('Check the existing Expected field in the Test Results editor.');
++        }
++        if (($field['type'] ?? null) === 'true_false') {
++            return [$field['key'], $matched ? '1' : '0'];
++        }
++        if (in_array($field['type'] ?? null, ['select', 'radio', 'button_group'], true)
++            && is_array($field['choices'] ?? null)) {
++            $choices = [];
++            foreach ($field['choices'] as $value => $label) {
++                if (is_string($label) && (string) $value !== '') {
++                    $choices[strtolower(trim($label))][] = (string) $value;
++                }
++            }
++            if (count($choices['yes'] ?? []) === 1 && count($choices['no'] ?? []) === 1) {
++                return [$field['key'], $choices[$matched ? 'yes' : 'no'][0]];
++            }
++        }
++        throw new Rejection('The Expected field must support Yes and No.');
++    }
++
++    private static function acfValues(array $data): array
+@@ -282,1 +324,5 @@
+-            self::writeAcf($postId, $fields);
++            [$expectedKey, $expectedValue] = $fields['expected'];
++            unset($fields['expected']);
++            self::writeAcf($postId, $fields);
++            self::guardWrite();
++            update_field($expectedKey, wp_slash($expectedValue), $postId);
+@@ -308,1 +354,4 @@
+-            self::verifyDraft($postId, $draft, $fields, $meta, $attachment);
++            // Verify both ACF rows alongside the other draft fields before completion.
++            $meta['expected'] = $expectedValue;
++            $meta['_expected'] = $expectedKey;
++            self::verifyDraft($postId, $draft, $fields, $meta, $attachment);
+@@ -314,1 +363,4 @@
+-                self::verifyPhoto($attachment, $postId, $draft['post_author'], $uploadPath, $package->photo);
++                self::verifyPhoto($attachment, $postId, $draft['post_author'], $uploadPath, $package->photo);
++                if (!self::matchesPhoto($postId, $package->photo)) {
++                    throw new Rejection('WordPress changed the submitted photo or its format. No draft was saved.');
++                }
+@@ -479,3 +531,4 @@
+-            if (($file['type'] ?? null) !== 'image/jpeg'
+-                || realpath($file['file'] ?? '') !== $uploadPath || is_link($file['file']) || empty($file['url'])) {
+-                throw new Rejection('WordPress couldn’t upload the sample JPG. No draft was saved.');
++            if (($file['type'] ?? null) !== Package::photoMime($bytes)
++                || !$uploadPath || !$media->owns($uploadPath)
++                || realpath($file['file'] ?? '') !== $uploadPath || is_link($file['file']) || empty($file['url'])) {
++                throw new Rejection('WordPress couldn’t upload the sample photo. No draft was saved.');
+@@ -491,1 +544,1 @@
+-                throw new Rejection('WordPress couldn’t add the JPG to the Media Library. No draft was saved.');
++                throw new Rejection('WordPress couldn’t add the photo to the Media Library. No draft was saved.');
+@@ -501,1 +554,1 @@
+-                throw new Rejection('The temporary JPG could not be removed. Ask an administrator to check storage.');
++                throw new Rejection('The temporary photo could not be removed. Ask an administrator to check storage.');
+@@ -515,1 +568,1 @@
+-            throw new Rejection('WordPress couldn’t verify the original sample JPG. No draft was saved.');
++            throw new Rejection('WordPress couldn’t verify the original sample photo. No draft was saved.');
+@@ -519,1 +572,1 @@
+-            'post_author' => $author, 'post_mime_type' => 'image/jpeg',
++            'post_author' => $author, 'post_mime_type' => Package::photoMime($bytes),
+@@ -743,1 +796,1 @@
+-            || $attachment->post_mime_type !== 'image/jpeg' || (int) $attachment->post_parent !== $id) {
++            || $attachment->post_mime_type !== Package::photoMime($bytes) || (int) $attachment->post_parent !== $id) {
+@@ -755,1 +808,3 @@
+-        return $image && $image[2] === IMAGETYPE_JPEG && $image[0] === (int) ($metadata['width'] ?? 0)
++        return $image && ($image['mime'] ?? null) === Package::photoMime($bytes)
++            && str_ends_with($path, Package::photoExtension($bytes))
++            && $image[0] === (int) ($metadata['width'] ?? 0)
