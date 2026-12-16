@@ -7,9 +7,10 @@ separately. The app never uploads results or sends messages.
 [Download the desktop app and matching importer](https://github.com/csd113/GYDT-Reporting/releases)
 · [WordPress setup and media access](wordpress/README.md)
 
-These instructions cover the combined export in this branch. Desktop v1.0.8
-and its v1.0.7 importer use the earlier WordPress-only format. Update both
-ends together before using the new ZIPs.
+Version 1.1.0 keeps the existing WordPress Results ZIP and UTC export
+timestamp. The local visit time, Mail-in and advanced intake answers go
+only to BCCSU. Reopening a WordPress ZIP cannot restore those answers.
+Upgrade the importer before using WebP or automatic Expected matching.
 
 ## Start the day
 

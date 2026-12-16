@@ -113,23 +113,13 @@ fn validated_members(path: &Path) -> Result<(Members, Uuid, Manifest)> {
 }
 
 /// Match a previously completed Results ZIP by UUID and every requested
-/// member. A retry has a new manifest timestamp and local click time.
+/// member. A retry has a new manifest timestamp.
 pub(super) fn same_result(bytes: Vec<u8>, candidate: &[u8]) -> Result<bool> {
     fn content(members: &mut Members) -> Result<serde_json::Value> {
         members.remove(MANIFEST);
         let bytes = members.remove(DATA).ok_or("Missing sample data.")?;
-        let payload: Payload = serde_json::from_slice(&bytes)?;
-        if !payload.reporting.valid() {
-            return Err("Invalid archived reporting fields.".into());
-        }
-        let mut value: serde_json::Value = serde_json::from_slice(&bytes)?;
-        if let Some(report) = value
-            .get_mut("reporting")
-            .and_then(serde_json::Value::as_object_mut)
-        {
-            report.remove("visit_date");
-        }
-        Ok(value)
+        let _: Payload = serde_json::from_slice(&bytes)?;
+        Ok(serde_json::from_slice(&bytes)?)
     }
     let (mut prior, id, manifest) = validated_bytes(bytes)?;
     let (mut next, next_id, next_manifest) = validated_bytes(candidate.to_vec())?;
@@ -461,7 +451,6 @@ impl Manifest {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Payload {
-    reporting: gydt_results_compiler::Reporting,
     submission_number: String,
     visit: u32,
     site: String,
@@ -530,7 +519,7 @@ impl Payload {
             return Err("The ZIP answers unexpected effects without answering sample use.".into());
         }
         Ok(Draft {
-            intake: self.reporting.intake,
+            intake: gydt_results_compiler::Intake::default(),
             id,
             title: self.submission_number,
             suggested_title: None,
@@ -572,9 +561,6 @@ impl Payload {
     }
 
     fn validate_details(&self) -> Result<()> {
-        if !self.reporting.valid() {
-            return Err("Invalid reporting fields in the Results ZIP.".into());
-        }
         checked_text(&self.submission_number, 200, "submission number")?;
         checked_text(&self.client, 255, "code word")?;
         if let Some(city) = &self.city

@@ -273,7 +273,7 @@ impl DailySample {
     }
 }
 
-/// The selection is checked once. Both outputs use the same reporting fields,
+/// The selection is checked once. Both outputs use the same sample data,
 /// history and instrument snapshots, even when one destination cannot be saved.
 pub struct ReportingBatch<'a> {
     samples: &'a mut [Sample],
@@ -452,7 +452,7 @@ impl<'a> ReportingBatch<'a> {
             exported_at: instant,
             opus_source,
             spectra,
-            reports,
+            reports: _,
         } = self;
         let contact = visit_contact(samples, contact)?;
         let first = payloads
@@ -492,23 +492,8 @@ impl<'a> ReportingBatch<'a> {
             if photo.is_some() && sample.photo.is_some() {
                 return Err(invalid("photo", "Choose only one photo per sample."));
             }
-            let default_reporting;
-            let reporting = if let Some(reporting) = reports.get(index) {
-                reporting
-            } else {
-                default_reporting = Reporting::new(
-                    crate::Intake::default(),
-                    instant,
-                    TimeZone::try_system()
-                        .map_err(|_| invalid("visit date", "Check the system time zone."))?,
-                );
-                &default_reporting
-            };
             let bytes = package(
-                &ResultData {
-                    sample: payload,
-                    reporting,
-                },
+                payload,
                 sample.id,
                 photo.as_ref().or(sample.photo.as_ref()),
                 &stem,
@@ -927,15 +912,8 @@ fn collect_history(
     Ok(history)
 }
 
-#[derive(Serialize)]
-struct ResultData<'a> {
-    #[serde(flatten)]
-    sample: &'a Payload<'a>,
-    reporting: &'a Reporting,
-}
-
 fn package(
-    result: &ResultData<'_>,
+    result: &Payload<'_>,
     sample_id: Uuid,
     photo: Option<&crate::Photo>,
     stem: &str,

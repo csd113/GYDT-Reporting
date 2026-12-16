@@ -1,5 +1,28 @@
 # Release notes
 
+## 1.1.0
+
+### Desktop app
+
+- Export to WordPress, BCCSU or both. The BCCSU export records the local
+  visit time when staff click Export and stages a daily CSV with matching
+  OPUS spectra. Package the CSV and spectra in a flat ZIP for manual delivery.
+- Retry an unfinished destination without duplicating a completed export.
+  Re-exporting unchanged BCCSU data preserves the original visit time.
+- Preserve JPEG display orientation when removing camera metadata. JPEG
+  remains the default. WebP is available as an experimental option.
+- Improve access to open tabs and check for desktop updates.
+
+### WordPress importer
+
+- Keep the existing Results ZIP format and editable draft workflow. BCCSU
+  intake details and visit time stay out of WordPress. No new ACF fields
+  are required.
+- Set Expected to Yes when a detected result matches the expected catalogue
+  ID. Unknown, Other and strip results do not count as matches.
+- Support JPEG and WebP photos, check ZIPs before importing and let staff
+  check an interrupted import before retrying.
+
 ## 1.0.8
 
 ### Desktop app

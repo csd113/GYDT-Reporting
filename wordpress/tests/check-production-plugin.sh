@@ -13,7 +13,7 @@ if [ "${digest%% *}" = 929b0b3822814438b91a77fc501d55dff093a6e6a660b7326d7c12780
     version=1.0.7
     count=12
 else
-    version=1.0.9-dev
+    version=1.1.0
     count=13
 fi
 [ "$(find "$plugin" -type f | wc -l | tr -d ' ')" -eq "$count" ]

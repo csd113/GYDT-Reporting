@@ -19,9 +19,9 @@ keeps the existing staff-only download available on those Results only.
 
 ## Upgrade the existing importer
 
-Leave v1.0.2 installed and active. On WordPress 5.5 or newer, use
+Leave the existing plugin active. On WordPress 6.2 or newer, use
 **Plugins → Add New Plugin → Upload Plugin**, select the verified production
-v1.0.7 ZIP, then choose **Replace current with uploaded**. Do not deactivate or
+v1.1.0 ZIP, then choose **Replace current with uploaded**. Do not deactivate or
 delete the installed plugin first. The replacement uses the same plugin folder.
 
 After installing v1.0.4 or newer, on WordPress 5.8 or newer, an administrator can use
@@ -39,9 +39,13 @@ cross-checks later carries against the original stable release before offering
 the actual plugin version. An older installed updater cannot acquire this
 logic until an administrator installs a version containing it.
 
-## Development importer 1.0.9-dev
+## Importer 1.1.0
 
-This source builds an unreleased development package. It requires WordPress
+The importer uses the established Results ZIP and existing Expected field.
+It matches catalogue IDs in detected results and accepts JPEG or WebP on
+supported sites. BCCSU reporting needs no WordPress fields or ACF changes.
+
+The importer requires WordPress
 6.2+, 64-bit PHP 8.1+, mysqli, SimpleXML, zlib for compressed members and GD
 JPEG with strict decoding for photos. The site needs a Vancouver timezone,
 the matching Results and ACF configuration, writable temporary and uploads
@@ -77,8 +81,8 @@ The builder verifies the exact release checksum, applies the reviewed patches
 in order, and writes a new ZIP. It does not publish or install anything.
 
 ```sh
-./wordpress/build-production-plugin.sh /path/to/GYDT-Sample-Results-Importer-v1.0.2.zip /path/to/GYDT-Sample-Results-Importer-v1.0.9-dev.zip
-./wordpress/tests/check-production-plugin.sh /path/to/GYDT-Sample-Results-Importer-v1.0.9-dev.zip
+./wordpress/build-production-plugin.sh /path/to/GYDT-Sample-Results-Importer-v1.0.2.zip /path/to/GYDT-Sample-Results-Importer-v1.1.0.zip
+./wordpress/tests/check-production-plugin.sh /path/to/GYDT-Sample-Results-Importer-v1.1.0.zip
 ```
 
 The package check uses PHP CLI with GD, mysqli and zlib, Node.js and Python 3.

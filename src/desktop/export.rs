@@ -506,7 +506,11 @@ fn prepare_at(
         .map(|draft| draft.id)
         .collect();
     let (spectra, opus) = selected_spectra(drafts, destination)?;
-    let reports = destination.click.reports(drafts);
+    let reports = if selection.mode == Mode::WordPress {
+        Vec::new()
+    } else {
+        destination.click.reports(drafts)
+    };
     let request = ExportRequest {
         contact: Contact::WordPressOnly,
         exported_at: Timestamp::now(),

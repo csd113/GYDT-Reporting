@@ -1,4 +1,4 @@
-//! Shared input to the Results payload and the daily CSV projection.
+//! Intake settings and visit details for the daily BCCSU CSV.
 use jiff::{Timestamp, civil::DateTime, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 
@@ -21,8 +21,7 @@ pub struct Intake {
     pub flag_for_review: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug)]
 pub struct Reporting {
     pub visit_date: String,
     pub intake: Intake,

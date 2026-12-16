@@ -2221,7 +2221,11 @@ fn combined_export_retries_and_packages_the_same_sample_without_contact_details(
     assert!(app.completion.is_some());
     let original = fs::read(&zip)?;
     let reopened = reopen(&zip, &app.profile)?;
-    assert!(reopened.address.is_empty() && reopened.intake.mail_in);
+    assert!(reopened.address.is_empty() && !reopened.intake.mail_in);
+    let payload: serde_json::Value = serde_json::from_reader(
+        zip::ZipArchive::new(fs::File::open(&zip)?)?.by_name("test_data.json")?,
+    )?;
+    assert!(payload.get("reporting").is_none());
     assert_eq!(
         reopened
             .spectrum
@@ -2240,6 +2244,7 @@ fn combined_export_retries_and_packages_the_same_sample_without_contact_details(
         return Err("Expected one row".into());
     };
     assert_eq!(row.len(), 60);
+    jiff::civil::DateTime::strptime("%Y-%m-%d %H:%M:%S", row.get(3).ok_or("Visit date")?)?;
     assert_eq!(row.get(8), Some("True"));
     assert_eq!(row.get(16), Some("Yes"));
     assert_eq!(row.get(58), Some("One, \"two\"\nthree"));

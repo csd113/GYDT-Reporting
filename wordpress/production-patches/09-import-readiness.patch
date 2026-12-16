@@ -28,7 +28,7 @@ index 78d6ba9..e23fc63 100644
   * Plugin Name: GYDT Sample Results Importer
   * Description: Import format-1 sample ZIPs into editable Test Results drafts.
 - * Version: 1.0.7
-+ * Version: 1.0.9-dev
++ * Version: 1.1.0
 + * Requires at least: 6.2
   * Requires PHP: 8.1
   * Update URI: https://github.com/csd113/GYDT-Reporting
@@ -103,7 +103,7 @@ index 78d6ba9..e23fc63 100644
      <div class="wrap">
          <h1>Import Sample Results</h1>
 -        <form id="gydt-import-queue" action="<?php echo esc_url(add_query_arg('action', IMPORT_ACTION, admin_url('admin-post.php'))); ?>" method="post" enctype="multipart/form-data">
-+        <p>Importer 1.0.9-dev · Maximum ZIP size <?php echo esc_html(size_format(zipLimit(), 2)); ?>.
++        <p>Importer 1.1.0 · Maximum ZIP size <?php echo esc_html(size_format(zipLimit(), 2)); ?>.
 +            Each photo and spectrum must fit within 4 MiB. The full request, including form fields,
 +            must fit the server POST limit of <?php echo esc_html(ini_get('post_max_size') ?: 'unlimited'); ?>.
 +            A hosting provider may set a lower limit.</p>

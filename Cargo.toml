@@ -1,6 +1,6 @@
 [package]
 name = "gydt-results-compiler"
-version = "1.0.8"
+version = "1.1.0"
 edition = "2024"
 publish = false
 rust-version = "1.100.1"

@@ -424,7 +424,6 @@ fn verify_zip(folder: &Path, sample: &Sample, photo: Option<(&str, &[u8])>) -> T
         payload.get("client"),
         Some(&Value::from(sample.code_word.clone()))
     );
-    verify_reporting(&payload)?;
     verify_payload_keys(&payload, sample)?;
     Ok(payload)
 }
@@ -438,7 +437,6 @@ fn verify_payload_keys(payload: &Value, sample: &Sample) -> TestResult {
         .collect();
     let mut expected = BTreeSet::from([
         "submission_number",
-        "reporting",
         "visit",
         "site",
         "analysis_date",
@@ -465,25 +463,6 @@ fn verify_payload_keys(payload: &Value, sample: &Sample) -> TestResult {
         expected.insert("texture_other");
     }
     assert_eq!(keys, expected);
-    Ok(())
-}
-
-fn verify_reporting(payload: &Value) -> TestResult {
-    let local = STAMP
-        .parse::<jiff::Timestamp>()?
-        .to_zoned_datetime(jiff::tz::TimeZone::try_system()?)
-        .strftime("%Y-%m-%d %H:%M:%S")
-        .to_string();
-    assert_eq!(
-        payload.get("reporting"),
-        Some(&serde_json::json!({
-            "visit_date": local, "province": "BC", "technician": "GYDT-tech",
-            "collected_offsite": false, "technician_witness_disposal": true,
-            "saved_for_confirmatory": false,
-            "intake": {"mail_in": false, "alert_recommended": false,
-                       "confirmatory_lab": "", "flag_for_review": false}
-        }))
-    );
     Ok(())
 }
 

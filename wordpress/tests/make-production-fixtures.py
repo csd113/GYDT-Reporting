@@ -40,14 +40,6 @@ def main(directory, catalogue_path, version):
         }
         if opus:
             payload["city"] = "Burnaby"
-        if not legacy:
-            payload["reporting"] = {
-                "visit_date": "2020-01-01 07:00:00", "province": "BC", "technician": "GYDT-tech",
-                "collected_offsite": False, "technician_witness_disposal": True,
-                "saved_for_confirmatory": False,
-                "intake": {"mail_in": opus, "alert_recommended": False,
-                           "confirmatory_lab": "", "flag_for_review": False},
-            }
         files = {
             "test_data.json": json.dumps(payload).encode("ascii"),
             title + (".JPEG" if legacy and not opus else ".jpg"): jpeg(),

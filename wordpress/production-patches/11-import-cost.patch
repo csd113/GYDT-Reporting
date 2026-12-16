@@ -27,7 +27,7 @@ index 3deea5f..22477e0 100644
 @@ -180,5 +180,5 @@ function renderPage(): void
      <div class="wrap">
          <h1>Import Sample Results</h1>
--        <p>Importer 1.0.9-dev · Maximum ZIP size <?php echo esc_html(size_format(zipLimit(), 2)); ?>.
+-        <p>Importer 1.1.0 · Maximum ZIP size <?php echo esc_html(size_format(zipLimit(), 2)); ?>.
 +        <p>Importer <?php echo esc_html(get_file_data(__FILE__, ['Version' => 'Version'])['Version']); ?> · Maximum ZIP size <?php echo esc_html(size_format(zipLimit(), 2)); ?>.
              Each photo and spectrum must fit within 4 MiB. The full request, including form fields,
              must fit the server POST limit of <?php echo esc_html(ini_get('post_max_size') ?: 'unlimited'); ?>.
