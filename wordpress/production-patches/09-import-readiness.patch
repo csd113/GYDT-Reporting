@@ -28,7 +28,7 @@ index 78d6ba9..e23fc63 100644
   * Plugin Name: GYDT Sample Results Importer
   * Description: Import format-1 sample ZIPs into editable Test Results drafts.
 - * Version: 1.0.7
-+ * Version: 1.1.0
++ * Version: 1.1.1
 + * Requires at least: 6.2
   * Requires PHP: 8.1
   * Update URI: https://github.com/csd113/GYDT-Reporting

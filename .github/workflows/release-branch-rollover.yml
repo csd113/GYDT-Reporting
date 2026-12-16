@@ -13,7 +13,10 @@ concurrency:
 
 jobs:
   rollover:
-    if: github.event.release.draft == false && github.event.release.prerelease == false
+    if: >-
+      github.event.release.draft == false && github.event.release.prerelease == false &&
+      contains(github.event.release.assets.*.name, format('GYDT-Sample-Reporting-{0}-macos-arm64.zip', github.event.release.tag_name)) &&
+      contains(github.event.release.assets.*.name, format('GYDT-Sample-Reporting-{0}-windows-x64.zip', github.event.release.tag_name))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

@@ -1,5 +1,13 @@
 # Release notes
 
+## 1.1.1 — WordPress importer only
+
+- New Test Result imports stay as drafts with no scheduled publication time.
+  Review a draft and click Publish to post immediately. Deliberate scheduling
+  still works. Existing scheduled results are not changed.
+- The export timestamp is retained separately. Desktop app 1.1.0, the Results
+  ZIP format, and BCCSU export are unchanged.
+
 ## 1.1.0
 
 ### Desktop app

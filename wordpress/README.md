@@ -21,7 +21,7 @@ keeps the existing staff-only download available on those Results only.
 
 Leave the existing plugin active. On WordPress 6.2 or newer, use
 **Plugins → Add New Plugin → Upload Plugin**, select the verified production
-v1.1.0 ZIP, then choose **Replace current with uploaded**. Do not deactivate or
+v1.1.1 ZIP, then choose **Replace current with uploaded**. Do not deactivate or
 delete the installed plugin first. The replacement uses the same plugin folder.
 
 After installing v1.0.4 or newer, on WordPress 5.8 or newer, an administrator can use
@@ -81,8 +81,8 @@ The builder verifies the exact release checksum, applies the reviewed patches
 in order, and writes a new ZIP. It does not publish or install anything.
 
 ```sh
-./wordpress/build-production-plugin.sh /path/to/GYDT-Sample-Results-Importer-v1.0.2.zip /path/to/GYDT-Sample-Results-Importer-v1.1.0.zip
-./wordpress/tests/check-production-plugin.sh /path/to/GYDT-Sample-Results-Importer-v1.1.0.zip
+./wordpress/build-production-plugin.sh /path/to/GYDT-Sample-Results-Importer-v1.0.2.zip /path/to/GYDT-Sample-Results-Importer-v1.1.1.zip
+./wordpress/tests/check-production-plugin.sh /path/to/GYDT-Sample-Results-Importer-v1.1.1.zip
 ```
 
 The package check uses PHP CLI with GD, mysqli and zlib, Node.js and Python 3.
