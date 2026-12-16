@@ -33,6 +33,7 @@ pub(super) fn orbit() -> Result<egui::IconData> {
     let tree = resvg::usvg::Tree::from_str(
         include_str!("../../assets/app-icon.svg"),
         &resvg::usvg::Options::default(),
+        &resvg::usvg::Resolvers::default(),
     )?;
     let size = 120;
     let mut pixmap =
@@ -402,12 +403,14 @@ impl App {
                                 sample_form(
                                     ui,
                                     tab,
-                                    &self.options,
-                                    folder_chosen,
-                                    &self.profile,
-                                    source_label.as_deref(),
-                                    webcam,
-                                    self.mode,
+                                    &FormContext {
+                                        options: &self.options,
+                                        folder_chosen,
+                                        profile: &self.profile,
+                                        contact_label: source_label.as_deref(),
+                                        webcam,
+                                        mode: self.mode,
+                                    },
                                 )
                             })
                             .inner
@@ -475,12 +478,15 @@ impl App {
     }
 
     fn package_button(&mut self, ui: &mut Ui) {
-        let clicked = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add_enabled(
-                self.dialog.is_none() && !self.worker.busy(),
-                outline_button("Package BCCSU Data"),
-            ).clicked()
-        }).inner;
+        let clicked = ui
+            .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_enabled(
+                    self.dialog.is_none() && !self.worker.busy(),
+                    outline_button("Package BCCSU Data"),
+                )
+                .clicked()
+            })
+            .inner;
         if clicked {
             self.package_bccsu();
         }
@@ -629,7 +635,8 @@ impl App {
                                 ui.label(bold("Missing data", 12.0).color(INVALID));
                             }
                         } else {
-                            export = Self::footer_controls(ui, tab.is_some(), repeat, &mut self.mode);
+                            export =
+                                Self::footer_controls(ui, tab.is_some(), repeat, &mut self.mode);
                         }
                     });
                 });
@@ -675,7 +682,7 @@ fn footer_columns(width: f32) -> (f32, f32) {
 
 #[cfg(target_os = "macos")]
 fn resize_view(ctx: &Context, settings: bool) {
-    let id = Id::new("reporting window size");
+    let id = Id::unique("reporting window size");
     let previous = ctx.data_mut(|data| {
         let previous = data.get_temp::<bool>(id).unwrap_or_default();
         data.insert_temp(id, settings);
@@ -699,13 +706,12 @@ pub(super) fn short_tab(draft: &Draft) -> String {
         .filter(|(site, _)| site.len() == 3 && site.bytes().all(|digit| digit.is_ascii_digit()))
         .and_then(|(_, tail)| tail.strip_prefix(&draft.analysis_date))
         .and_then(|tail| tail.strip_prefix('-'));
-    if let Some(serial) = standard
+    standard
         .filter(|suffix| suffix.len() >= 3 && suffix.bytes().all(|digit| digit.is_ascii_digit()))
-    {
-        format!("Sample {serial}")
-    } else {
-        draft.tab_label().into()
-    }
+        .map_or_else(
+            || draft.tab_label().into(),
+            |serial| format!("Sample {serial}"),
+        )
 }
 
 fn tab_labels(tabs: &[Tab]) -> Vec<String> {
@@ -766,7 +772,7 @@ fn sample_tab(ui: &mut Ui, text: &str, tab: &Tab, selected: bool) -> (bool, bool
         let close = ui.add_sized([26.0, height], Button::new("").frame(false));
         let accessible = format!("Close {}", tab.draft.tab_label());
         close.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, accessible.as_str())
+            egui::WidgetInfo::labeled(egui::Role::Button, true, accessible.as_str())
         });
         let area = response.rect.union(close.rect);
         let hover = ui.rect_contains_pointer(area);
@@ -837,7 +843,7 @@ fn gear_button(ui: &mut Ui) -> Response {
     ));
     ui.painter()
         .circle_stroke(center, 3.2, Stroke::new(1.5_f32, DEEP_INDIGO));
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Settings"));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Settings"));
     response.on_hover_text("Settings")
 }
 
@@ -856,7 +862,8 @@ fn export_format(ui: &mut Ui, width: f32, mode: &mut export::Mode) -> Response {
         for choice in [Mode::Combined, Mode::WordPress, Mode::Bccsu] {
             select(ui, mode, choice, choice.label());
         }
-    }).on_hover_text(current)
+    })
+    .on_hover_text(current)
 }
 
 fn export_progress(ui: &mut Ui) {
@@ -865,12 +872,12 @@ fn export_progress(ui: &mut Ui) {
     let elapsed = ui.input(|input| input.stable_dt).min(0.07);
     let id = ui.make_persistent_id("export-progress");
     let phase = ui.data_mut(|data| {
-        let phase = (data.get_temp::<f32>(id).unwrap_or_default() + elapsed * 1.5) % 2.0;
+        let phase = elapsed.mul_add(1.5, data.get_temp::<f32>(id).unwrap_or_default()) % 2.0;
         data.insert_temp(id, phase);
         phase
     });
     let width = rect.width() * 0.25;
-    let left = rect.left() + (rect.width() - width) * (1.0 - (phase - 1.0).abs());
+    let left = f32::mul_add(rect.width() - width, 1.0 - (phase - 1.0).abs(), rect.left());
     let indicator =
         egui::Rect::from_min_size(egui::pos2(left, rect.top()), vec2(width, rect.height()));
     ui.painter().rect_filled(rect, 4.0, SURFACE);
@@ -907,16 +914,16 @@ struct FormEdit {
     contact: Option<ContactEdit>,
 }
 
-fn sample_form(
-    ui: &mut Ui,
-    tab: &mut Tab,
-    options: &[SubstanceChoice],
+struct FormContext<'a> {
+    options: &'a [SubstanceChoice],
     folder_chosen: bool,
-    profile: &Profile,
-    contact_label: Option<&str>,
+    profile: &'a Profile,
+    contact_label: Option<&'a str>,
     webcam: bool,
     mode: export::Mode,
-) -> FormEdit {
+}
+
+fn sample_form(ui: &mut Ui, tab: &mut Tab, context: &FormContext<'_>) -> FormEdit {
     let before = tab.draft.clone();
     let tab_missing = tab.missing;
     let provisional = tab.origin.is_provisional();
@@ -933,7 +940,7 @@ fn sample_form(
             ui.spacing_mut().item_spacing.y = 0.0;
             if tab.contact_source.is_some() {
                 ui.horizontal_wrapped(|ui| {
-                    if let Some(label) = contact_label {
+                    if let Some(label) = context.contact_label {
                         ui.label("Same contact as");
                         if ui.link(label).clicked() {
                             outcome.contact = Some(ContactEdit::Open);
@@ -956,11 +963,11 @@ fn sample_form(
                     left_column(
                         ui,
                         &mut tab.draft,
-                        options,
+                        context.options,
                         tab_missing,
-                        folder_chosen,
+                        context.folder_chosen,
                         provisional,
-                        mode,
+                        context.mode,
                     );
                 } else {
                     photo = right_column(
@@ -968,8 +975,8 @@ fn sample_form(
                         &mut tab.draft,
                         tab.thumbnail.as_ref(),
                         tab_missing,
-                        profile,
-                        webcam,
+                        context.profile,
+                        context.webcam,
                     );
                 }
             };
@@ -1140,7 +1147,7 @@ fn left_column(
                     .text_color(DEEP_INDIGO)
                     .background_color(ACCENT_SUBTLE)
                     .margin(Margin::symmetric(11, 5))
-                    .vertical_align(Align::Center)
+                    .align(egui::Align2::LEFT_CENTER)
                     .hint_text("Enter submission number"),
             )
         })
@@ -1179,7 +1186,7 @@ fn left_column(
                 TextEdit::singleline(&mut draft.visit)
                     .id_salt("visit")
                     .margin(Margin::symmetric(10, 5))
-                    .vertical_align(Align::Center),
+                    .align(egui::Align2::LEFT_CENTER),
             )
             .labelled_by(label.id);
         });
@@ -1406,7 +1413,7 @@ fn photo_target(
     };
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
-            egui::WidgetType::Button,
+            egui::Role::Button,
             true,
             if webcam {
                 "Open live camera preview"
@@ -1454,8 +1461,9 @@ fn photo_target(
     }
     if let Some(image) = thumbnail {
         let area = rect.shrink(7.0);
-        let ratio = (area.width() / image.size_vec2().x).min(area.height() / image.size_vec2().y);
-        let fit = egui::Rect::from_center_size(area.center(), image.size_vec2() * ratio);
+        let ratio = (area.width() / image.resolution_vec2().x)
+            .min(area.height() / image.resolution_vec2().y);
+        let fit = egui::Rect::from_center_size(area.center(), image.resolution_vec2() * ratio);
         ui.painter().image(
             image.id(),
             fit,
@@ -1609,7 +1617,7 @@ fn result_row(
             let response = ui.add_sized([28.0, 28.0], outline_button("×").small());
             let label = format!("Remove substance {}", controls.number);
             response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), &label)
+                egui::WidgetInfo::labeled(egui::Role::Button, response.enabled(), &label)
             });
             response.on_hover_text(label).clicked()
         })
@@ -1746,7 +1754,7 @@ fn scroll_to_picker_row(ui: &Ui, target: usize, first: usize, height: f32, strid
     let target = f32::from(u16::try_from(target).unwrap_or_default());
     let first = f32::from(u16::try_from(first).unwrap_or_default());
     let area = ui.max_rect();
-    let top = area.top() + (target - first) * stride;
+    let top = f32::mul_add(target - first, stride, area.top());
     ui.scroll_to_rect(
         Rect::from_min_size(egui::pos2(area.left(), top), vec2(0.0, height)),
         None,
@@ -2011,7 +2019,7 @@ fn field(
 fn text(
     ui: &mut Ui,
     value: &mut String,
-    id: impl Hash,
+    id: impl Hash + std::fmt::Debug,
     error: bool,
     height: f32,
     placeholder: &str,
@@ -2022,7 +2030,7 @@ fn text(
             TextEdit::singleline(value)
                 .id_salt(id)
                 .margin(Margin::symmetric(10, 5))
-                .vertical_align(Align::Center)
+                .align(egui::Align2::LEFT_CENTER)
                 .hint_text(placeholder),
         )
     })
@@ -2163,7 +2171,7 @@ fn string_field<'a>(
 
 fn combo(
     ui: &mut Ui,
-    id: impl Hash,
+    id: impl Hash + std::fmt::Debug,
     current: &str,
     width: f32,
     error: bool,
@@ -2176,7 +2184,7 @@ fn combo(
 
 fn combo_control(
     ui: &mut Ui,
-    id: impl Hash,
+    id: impl Hash + std::fmt::Debug,
     current: &str,
     width: f32,
     error: bool,
@@ -2192,7 +2200,7 @@ fn combo_control(
             })
             .inner;
         response.widget_info(|| {
-            let mut info = egui::WidgetInfo::new(egui::WidgetType::ComboBox);
+            let mut info = egui::WidgetInfo::new(egui::Role::ComboBox);
             info.enabled = response.enabled();
             info.current_text_value = Some(current.to_owned());
             info
@@ -2582,10 +2590,7 @@ fn settings_sections(
                 settings.draft.opus_folder.as_deref(),
             );
             if settings.draft.attach_opus {
-                hint(
-                    ui,
-                    "Use the matching WordPress importer for Results ZIPs.",
-                );
+                hint(ui, "Use the matching WordPress importer for Results ZIPs.");
             }
             #[cfg(target_os = "windows")]
             {
@@ -2599,7 +2604,10 @@ fn settings_sections(
             ui.separator();
             let experimental = ui.label(bold("Experimental", 16.0));
             ui.checkbox(&mut settings.draft.use_webp, "Use WebP for photos");
-            hint(ui, "Exports lossless WebP instead of JPEG. The 4 MiB photo limit still applies.");
+            hint(
+                ui,
+                "Exports lossy WebP at quality 95 instead of JPEG. The 4 MiB photo limit still applies.",
+            );
             if let Some(error) = &settings.error {
                 ui.label(RichText::new(error).color(INVALID));
             }
@@ -2681,7 +2689,7 @@ fn settings_folder(ui: &mut Ui, title: &str, folder: Option<&Path>) -> bool {
                 TextEdit::singleline(&mut path)
                     .margin(Margin::symmetric(10, 5))
                     .interactive(false)
-                    .vertical_align(Align::Center),
+                    .align(egui::Align2::LEFT_CENTER),
             )
             .labelled_by(label.id)
             .on_hover_text(&path);
@@ -2715,7 +2723,12 @@ fn completion_view(
         ScrollArea::vertical().max_height(250.0).show(ui, |ui| {
             for file in &completion.files {
                 if let Some(name) = file.file_name() {
-                    ui.label(file.strip_prefix(&completion.folder).unwrap_or_else(|_| Path::new(name)).display().to_string());
+                    ui.label(
+                        file.strip_prefix(&completion.folder)
+                            .unwrap_or_else(|_| Path::new(name))
+                            .display()
+                            .to_string(),
+                    );
                 }
             }
         });
@@ -2777,7 +2790,7 @@ impl App {
             return;
         }
         let key = dialog_key(&dialog);
-        let response = egui::Modal::new(Id::new(key))
+        let response = egui::Modal::new(Id::unique(key))
             .backdrop_color(Color32::from_rgba_unmultiplied(24, 35, 62, 85))
             .frame(
                 Frame::new()
@@ -2806,6 +2819,20 @@ impl App {
         }
     }
 
+    fn confirm_repeat(&mut self, ctx: &Context, dialog: Dialog) {
+        match dialog {
+            Dialog::Repeat(mut selection, _) => {
+                selection.confirmed = true;
+                self.resume_export(ctx, selection);
+            }
+            Dialog::ConfirmPrepared(mut job, plan, _) => {
+                job.selection.confirmed = true;
+                self.show_overwrite_or_write(ctx, job, plan);
+            }
+            _ => {}
+        }
+    }
+
     fn handle_modal_action(&mut self, ctx: &Context, dialog: Dialog, action: ModalAction) {
         match action {
             ModalAction::Keep => self.dialog = Some(dialog),
@@ -2822,7 +2849,8 @@ impl App {
             ModalAction::Folder => self.choose_folder(false),
             ModalAction::PackageFolder => {
                 if let Dialog::Package(day, folder) = dialog {
-                    let mut chooser = rfd::FileDialog::new().set_title("Choose the day's export folder");
+                    let mut chooser =
+                        rfd::FileDialog::new().set_title("Choose the day's export folder");
                     if let Some(path) = &folder {
                         chooser = chooser.set_directory(path);
                     }
@@ -2881,19 +2909,7 @@ impl App {
                     self.set_photo(ctx, index, None);
                 }
             }
-            ModalAction::Repeat => {
-                match dialog {
-                    Dialog::Repeat(mut selection, _) => {
-                        selection.confirmed = true;
-                        self.resume_export(ctx, selection);
-                    }
-                    Dialog::ConfirmPrepared(mut job, plan, _) => {
-                        job.selection.confirmed = true;
-                        self.show_overwrite_or_write(ctx, job, plan);
-                    }
-                    _ => {}
-                }
-            }
+            ModalAction::Repeat => self.confirm_repeat(ctx, dialog),
             ModalAction::Retry => {
                 if let Dialog::Partial(job, plan, _) = dialog {
                     self.write_plan(ctx, job, plan);
@@ -2920,28 +2936,28 @@ impl App {
         }
     }
 
+    fn photo_options(&self, ui: &mut Ui) -> ModalAction {
+        modal_title(ui, "Sample photo");
+        let current = self
+            .active
+            .and_then(|index| self.tabs.get(index))
+            .and_then(|tab| tab.draft.photo.as_ref());
+        if let Some(photo) = current {
+            ui.label(&photo.name);
+        }
+        ui.horizontal(|ui| {
+            if current.is_some() && ui.button("Remove photo").clicked() {
+                return ModalAction::Remove;
+            }
+            dialog_buttons(ui, "Close", "Choose another…", ModalAction::Photo)
+        })
+        .inner
+    }
+
     fn dialog_contents(&self, ui: &mut Ui, dialog: &mut Dialog) -> ModalAction {
         match dialog {
             Dialog::DiscardTab(request) => self.discard_tab_contents(ui, request),
-            Dialog::Package(date, folder) => {
-                modal_title(ui, "Package BCCSU Data");
-                ui.label("Choose the export folder containing bccsu-export-data. The ZIP stays on this computer.");
-                let invalid = valid_date(date).is_none();
-                field(ui, "Vancouver export day", "", date, invalid, "YYYY-MM-DD");
-                if let Some(path) = folder {
-                    path_label(ui, path);
-                }
-                if ui.button("Choose day folder…").clicked() {
-                    return ModalAction::PackageFolder;
-                }
-                if invalid || folder.is_none() {
-                    if ui.button("Cancel").clicked() {
-                        return ModalAction::Dismiss;
-                    }
-                    return ModalAction::Keep;
-                }
-                dialog_buttons(ui, "Cancel", "Package", ModalAction::Package)
-            }
+            Dialog::Package(date, folder) => package_dialog(ui, date, folder.as_deref()),
             Dialog::ExportFolder => {
                 modal_title(ui, "Choose today’s export folder");
                 ui.label("Select where to save today’s exports. Your prior folder won’t be used unless you pick it again. You can keep entering samples if you cancel.");
@@ -2976,23 +2992,7 @@ impl App {
                     super::webcam::Action::Use(photo) => ModalAction::UseWebcam(photo),
                 }
             }
-            Dialog::PhotoOptions => {
-                modal_title(ui, "Sample photo");
-                let current = self
-                    .active
-                    .and_then(|index| self.tabs.get(index))
-                    .and_then(|tab| tab.draft.photo.as_ref());
-                if let Some(photo) = current {
-                    ui.label(&photo.name);
-                }
-                ui.horizontal(|ui| {
-                    if current.is_some() && ui.button("Remove photo").clicked() {
-                        return ModalAction::Remove;
-                    }
-                    dialog_buttons(ui, "Close", "Choose another…", ModalAction::Photo)
-                })
-                .inner
-            }
+            Dialog::PhotoOptions => self.photo_options(ui),
             Dialog::ContactUnavailable(_) => {
                 modal_title(ui, "The visit contact is unavailable");
                 ui.label("Return to the first sample if it’s still open, or enter separate contact details. You can also export the Results ZIP without a client draft.");
@@ -3018,7 +3018,11 @@ impl App {
                 ScrollArea::vertical().max_height(230.0).show(ui, |ui| {
                     ui.label(message.as_str());
                 });
-                ui.label(if plan.wordpress { "Retry WordPress only" } else { "Retry BCCSU only" });
+                ui.label(if plan.wordpress {
+                    "Retry WordPress only"
+                } else {
+                    "Retry BCCSU only"
+                });
                 dialog_buttons(ui, "Close", "Retry", ModalAction::Retry)
             }
             Dialog::Overwrite(_, plan) => review_export(ui, plan),
@@ -3145,6 +3149,28 @@ impl App {
         })
         .inner
     }
+}
+
+fn package_dialog(ui: &mut Ui, date: &mut String, folder: Option<&Path>) -> ModalAction {
+    modal_title(ui, "Package BCCSU Data");
+    ui.label(
+        "Choose the export folder containing bccsu-export-data. The ZIP stays on this computer.",
+    );
+    let invalid = valid_date(date).is_none();
+    field(ui, "Vancouver export day", "", date, invalid, "YYYY-MM-DD");
+    if let Some(path) = folder {
+        path_label(ui, path);
+    }
+    if ui.button("Choose day folder…").clicked() {
+        return ModalAction::PackageFolder;
+    }
+    if invalid || folder.is_none() {
+        if ui.button("Cancel").clicked() {
+            return ModalAction::Dismiss;
+        }
+        return ModalAction::Keep;
+    }
+    dialog_buttons(ui, "Cancel", "Package", ModalAction::Package)
 }
 
 fn selected_tabs(tabs: &[Tab], selected: &[bool]) -> Vec<u64> {
@@ -3335,13 +3361,13 @@ mod substance_search_tests {
         ctx.global_style_mut(|style| {
             style.scroll_animation = eframe::egui::style::ScrollAnimation::none();
         });
-        let id = Id::new("test virtual picker");
+        let id = Id::unique("test virtual picker");
         let options: Vec<_> = (1..=30)
             .map(|i| choice(i, &format!("Synthetic result {i:02}"), "alias"))
             .collect();
         let mut value = None;
         let mut frame = |event: Option<Event>| {
-            ctx.run_ui(
+            let mut output = ctx.run_ui(
                 RawInput {
                     events: event.into_iter().collect(),
                     ..RawInput::default()
@@ -3349,7 +3375,9 @@ mod substance_search_tests {
                 |ui| {
                     super::substance_menu(ui, id, &mut value, &options, 155.0);
                 },
-            )
+            );
+            output.textures_delta.clear();
+            output
         };
         let key = |key| {
             Some(Event::Key {
@@ -3424,7 +3452,7 @@ mod substance_search_tests {
         use eframe::egui::{Area, Context, Event, Id, RawInput, ScrollArea, pos2};
 
         let ctx = Context::default();
-        let search_id = Id::new("picker-regression-search");
+        let search_id = Id::unique("picker-regression-search");
         let options = [
             choice(1, "Ketamine", "ketamine"),
             choice(2, "Fentanyl", "fentanyl"),
@@ -3435,7 +3463,7 @@ mod substance_search_tests {
             .into_iter()
             .enumerate()
         {
-            let _ = ctx.run_ui(
+            ctx.run_ui(
                 RawInput {
                     events,
                     ..Default::default()
@@ -3449,7 +3477,7 @@ mod substance_search_tests {
                     offset = form
                         .show(ui, |ui| {
                             ui.add_space(480.0);
-                            Area::new(Id::new("opposite-side-popup"))
+                            Area::new(Id::unique("opposite-side-popup"))
                                 .fixed_pos(pos2(8.0, 16.0))
                                 .show(ui.ctx(), |ui| {
                                     ui.set_width(200.0);
@@ -3459,10 +3487,12 @@ mod substance_search_tests {
                                 });
                         })
                         .state
-                        .offset
+                        .clamped_offset()
                         .y;
                 },
-            );
+            )
+            .textures_delta
+            .clear();
         }
         assert!(
             ctx.data_mut(|data| data.get_temp::<super::Search>(search_id))

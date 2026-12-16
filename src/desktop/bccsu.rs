@@ -16,7 +16,10 @@ use tempfile::NamedTempFile;
 use uuid::Uuid;
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
-use super::{archive::read_file, model::{Result, digest, filename_stem, parse_visit}};
+use super::{
+    archive::read_file,
+    model::{Result, digest, filename_stem, parse_visit},
+};
 
 pub(super) const DATA: &str = "bccsu-export-data";
 const CSV: &str = "testresults.csv";
@@ -27,18 +30,44 @@ const MAX_TABLE: u64 = 64 * 1024 * 1024;
 
 fn header() -> StringRecord {
     let mut record = StringRecord::from(vec![
-        "ID", "TITLE", "VISIT_ID", "VISIT_DATE", "SITE", "CITY", "PROVINCE", "TECHNICIAN",
-        "MAIL_IN", "COLLECTED_OFFSITE", "COLLECTON_SITE", "USAGE", "EXPECTED_DRUG", "EXPECTED_ID",
-        "TEXTURE", "COLOUR", "EXPECTED_DRUG_PRESENT", "ALERT_RECOMMENDED",
-        "TECHNICIAN_WITNESS_DISPOSAL", "SAVED_FOR_CONFIRMATORY", "CONFIRMATORY_LAB",
-        "FLAG_FOR_REVIEW", "ADVERSE_EVENTS", "ADVERSE_EVENTS_LIST", "ADVERSE_EVENTS_OTHER",
+        "ID",
+        "TITLE",
+        "VISIT_ID",
+        "VISIT_DATE",
+        "SITE",
+        "CITY",
+        "PROVINCE",
+        "TECHNICIAN",
+        "MAIL_IN",
+        "COLLECTED_OFFSITE",
+        "COLLECTON_SITE",
+        "USAGE",
+        "EXPECTED_DRUG",
+        "EXPECTED_ID",
+        "TEXTURE",
+        "COLOUR",
+        "EXPECTED_DRUG_PRESENT",
+        "ALERT_RECOMMENDED",
+        "TECHNICIAN_WITNESS_DISPOSAL",
+        "SAVED_FOR_CONFIRMATORY",
+        "CONFIRMATORY_LAB",
+        "FLAG_FOR_REVIEW",
+        "ADVERSE_EVENTS",
+        "ADVERSE_EVENTS_LIST",
+        "ADVERSE_EVENTS_OTHER",
     ]);
     for number in 1..=10 {
         for name in ["RESULT", "NAME", "PERCENT"] {
             record.push_field(&format!("FTIR_{name}{number}"));
         }
     }
-    for name in ["FENTANYL_RESULT", "BENZO_RESULT", "LSD_RESULT", "NOTES", "SPECTRA_FILE"] {
+    for name in [
+        "FENTANYL_RESULT",
+        "BENZO_RESULT",
+        "LSD_RESULT",
+        "NOTES",
+        "SPECTRA_FILE",
+    ] {
         record.push_field(name);
     }
     record
@@ -53,7 +82,9 @@ fn encode(rows: &[StringRecord]) -> Result<Vec<u8>> {
     for row in rows {
         writer.write_record(row)?;
     }
-    let bytes = writer.into_inner().map_err(csv::IntoInnerError::into_error)?;
+    let bytes = writer
+        .into_inner()
+        .map_err(csv::IntoInnerError::into_error)?;
     if bytes.len() as u64 > MAX_TABLE {
         return Err("Daily CSV exceeds 64 MiB. Review the export folder.".into());
     }
@@ -94,7 +125,9 @@ struct Index {
 
 fn check_rows(day: Date, rows: &[StringRecord], entries: &[Entry]) -> Result<()> {
     if entries.len() != rows.len() {
-        return Err("CSV and saved sample identities disagree. Restore the matching day folder.".into());
+        return Err(
+            "CSV and saved sample identities disagree. Restore the matching day folder.".into(),
+        );
     }
     let zone = TimeZone::get("America/Vancouver")?;
     let mut names = BTreeSet::new();
@@ -102,18 +135,36 @@ fn check_rows(day: Date, rows: &[StringRecord], entries: &[Entry]) -> Result<()>
     for (i, (row, entry)) in rows.iter().zip(entries).enumerate() {
         let title = row.get(1).ok_or("Missing TITLE.")?;
         let instant: Timestamp = entry.click.parse()?;
-        let local = entry.click.get(..19).ok_or("Invalid visit timestamp.")?.replace('T', " ");
+        let local = entry
+            .click
+            .get(..19)
+            .ok_or("Invalid visit timestamp.")?
+            .replace('T', " ");
         if !ids.insert(entry.id) || !names.insert(entry.name.to_ascii_lowercase()) {
-            return Err(format!("Duplicate sample or spectrum {}. Resolve the collision.", entry.name).into());
+            return Err(format!(
+                "Duplicate sample or spectrum {}. Resolve the collision.",
+                entry.name
+            )
+            .into());
         }
-        if row.len() != 60 || row.get(0) != Some("") || title.is_empty()
-            || filename_stem(title) != title || title.split('.').next().unwrap_or_default().ends_with(' ')
-            || entry.name != format!("{title}.0") || row.get(59) != Some(entry.name.as_str())
+        if row.len() != 60
+            || row.get(0) != Some("")
+            || title.is_empty()
+            || filename_stem(title) != title
+            || title.split('.').next().unwrap_or_default().ends_with(' ')
+            || entry.name != format!("{title}.0")
+            || row.get(59) != Some(entry.name.as_str())
             || row.get(2).and_then(parse_visit).is_none()
-            || row.get(3) != Some(local.as_str()) || instant.to_zoned(zone.clone()).date() != day
+            || row.get(3) != Some(local.as_str())
+            || instant.to_zoned_datetime(zone.clone()).date() != day
             || !matches!(row.get(4), Some("GYDT" | "WEST"))
             || row.get(26).is_none_or(str::is_empty)
-            || row.iter().skip(27).take(28).step_by(3).any(|p| p.contains('%'))
+            || row
+                .iter()
+                .skip(27)
+                .take(28)
+                .step_by(3)
+                .any(|p| p.contains('%'))
         {
             return Err(format!("Invalid CSV record {}. Check the title, visit, reporting day ({day}) and exact .0 name.", i + 2).into());
         }
@@ -148,10 +199,18 @@ fn directory(path: &Path, create: bool) -> Result<()> {
             return Err(error.into());
         }
     }
-    let info = path.symlink_metadata()
-        .map_err(|e| format!("Cannot open {}. Export BCCSU data for this day first. {e}", path.display()))?;
+    let info = path.symlink_metadata().map_err(|e| {
+        format!(
+            "Cannot open {}. Export BCCSU data for this day first. {e}",
+            path.display()
+        )
+    })?;
     if !info.is_dir() || !ordinary(&info) {
-        return Err(format!("{} must be a regular directory without links.", path.display()).into());
+        return Err(format!(
+            "{} must be a regular directory without links.",
+            path.display()
+        )
+        .into());
     }
     Ok(())
 }
@@ -188,7 +247,7 @@ fn sync(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-struct Day {
+struct Staging {
     data: PathBuf,
     state: PathBuf,
     day: Date,
@@ -198,7 +257,52 @@ struct Day {
     pending: Option<Index>,
 }
 
-impl Day {
+impl Staging {
+    fn commit(
+        &self,
+        entries: Vec<Entry>,
+        additions: BTreeMap<PathBuf, NamedTempFile>,
+        csv: &Path,
+        has_csv: bool,
+    ) -> Result<()> {
+        let day = self.day;
+        check_rows(day, &self.rows, &entries)?;
+        let bytes = encode(&self.rows)?;
+        self.check_csv()?;
+        let index = Index {
+            day: day.to_string(),
+            csv_hash: digest(&bytes),
+            entries,
+        };
+        if index.csv_hash == self.index.csv_hash && self.pending.is_none() {
+            return Ok(());
+        }
+        let staged = temporary(&self.state, &bytes)?;
+        let pending = temporary(&self.state, &serde_json::to_vec(&index)?)?;
+        require_day(day)?;
+        pending.persist(self.state.join(PENDING))?;
+        sync(&self.state)?;
+        for (target, file) in additions {
+            require_day(day)?;
+            file.persist_noclobber(target)?;
+        }
+        sync(&self.data)?;
+        self.check_files(&index.entries, has_csv)?;
+        for entry in &index.entries {
+            self.spectrum(entry)?;
+        }
+        self.check_csv()?;
+        require_day(day)?;
+        if has_csv {
+            staged.persist(csv)?;
+        } else {
+            staged.persist_noclobber(csv)?;
+        }
+        sync(&self.data)?;
+        self.promote()?;
+        Ok(())
+    }
+
     fn open(folder: &Path, day: Date, create: bool) -> Result<Self> {
         directory(folder, false)?;
         let state = folder.join(STATE);
@@ -206,12 +310,25 @@ impl Day {
         directory(&state, create)?;
         let lock = state.join("writer.lock");
         exists(&lock)?;
-        let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(lock)?;
-        lock.try_lock().map_err(|e| format!("Cannot lock this day. Close other exports and retry. {e}"))?;
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(lock)?;
+        lock.try_lock()
+            .map_err(|e| format!("Cannot lock this day. Close other exports and retry. {e}"))?;
         directory(&data, create)?;
         let mut result = Self {
-            data, state, day, _lock: lock, rows: Vec::new(),
-            index: Index { day: day.to_string(), ..Index::default() },
+            data,
+            state,
+            day,
+            _lock: lock,
+            rows: Vec::new(),
+            index: Index {
+                day: day.to_string(),
+                ..Index::default()
+            },
             pending: None,
         };
         result.load()?;
@@ -226,7 +343,11 @@ impl Day {
         let index: Index = serde_json::from_slice(&staged_file(&path, MAX_TABLE)?)
             .map_err(|e| format!("Invalid {name}. Restore the matching .gydt-bccsu folder. {e}"))?;
         if index.day != self.day.to_string() || index.entries.is_empty() {
-            return Err(format!("Wrong or empty BCCSU day. Choose the export folder for {}.", self.day).into());
+            return Err(format!(
+                "Wrong or empty BCCSU day. Choose the export folder for {}.",
+                self.day
+            )
+            .into());
         }
         Ok(Some(index))
     }
@@ -236,7 +357,9 @@ impl Day {
         let csv = self.data.join(CSV);
         if !exists(&csv)? {
             if exists(&self.state.join(INDEX))? {
-                return Err("Missing testresults.csv. Restore the last good CSV before exporting.".into());
+                return Err(
+                    "Missing testresults.csv. Restore the last good CSV before exporting.".into(),
+                );
             }
             return Ok(());
         }
@@ -270,7 +393,9 @@ impl Day {
             self.index.csv_hash.is_empty()
         };
         if !unchanged {
-            return Err("testresults.csv changed during export. Review the folder and retry.".into());
+            return Err(
+                "testresults.csv changed during export. Review the folder and retry.".into(),
+            );
         }
         Ok(())
     }
@@ -280,9 +405,14 @@ impl Day {
         let mut files = BTreeSet::new();
         for item in fs::read_dir(&self.data)? {
             let item = item?;
-            let name = item.file_name().into_string().map_err(|_| "Unexpected non-UTF8 filename in BCCSU data.")?;
+            let name = item
+                .file_name()
+                .into_string()
+                .map_err(|_| "Unexpected non-UTF8 filename in BCCSU data.")?;
             if !exists(&item.path())? || !files.insert(name) {
-                return Err("Duplicate or changing file in BCCSU data. Review the staging folder.".into());
+                return Err(
+                    "Duplicate or changing file in BCCSU data. Review the staging folder.".into(),
+                );
             }
         }
         Ok(files)
@@ -291,7 +421,11 @@ impl Day {
     fn spectrum(&self, entry: &Entry) -> Result<Vec<u8>> {
         let bytes = staged_file(&self.data.join(&entry.name), MAX_OPUS_BYTES)?;
         if digest(&bytes) != entry.sha256 {
-            return Err(format!("{} conflicts with the saved spectrum. Restore the original bytes.", entry.name).into());
+            return Err(format!(
+                "{} conflicts with the saved spectrum. Restore the original bytes.",
+                entry.name
+            )
+            .into());
         }
         Ok(bytes)
     }
@@ -303,11 +437,18 @@ impl Day {
         }
         for entry in entries {
             if !files.remove(&entry.name) {
-                return Err(format!("Missing {}. Check case and restore the exact staged .0 file.", entry.name).into());
+                return Err(format!(
+                    "Missing {}. Check case and restore the exact staged .0 file.",
+                    entry.name
+                )
+                .into());
             }
         }
         if let Some(name) = files.first() {
-            return Err(format!("Extra file {name} in BCCSU data. Review it or retry the interrupted export.").into());
+            return Err(format!(
+                "Extra file {name} in BCCSU data. Review it or retry the interrupted export."
+            )
+            .into());
         }
         Ok(())
     }
@@ -315,7 +456,9 @@ impl Day {
 
 fn require_day(day: Date) -> Result<()> {
     if super::analysis_day()? != day {
-        return Err("The Vancouver reporting day changed. Choose today's folder and start again.".into());
+        return Err(
+            "The Vancouver reporting day changed. Choose today's folder and start again.".into(),
+        );
     }
     Ok(())
 }
@@ -354,7 +497,7 @@ pub(super) fn publish(
             ).into());
         }
     }
-    let mut current = Day::open(folder, day, true)?;
+    let mut current = Staging::open(folder, day, true)?;
     let mut entries = current.index.entries.clone();
     let mut files = current.files()?;
     let has_csv = !current.rows.is_empty();
@@ -363,7 +506,9 @@ pub(super) fn publish(
     }
     for entry in &entries {
         if !files.remove(&entry.name) {
-            return Err(format!("Restore the exact staged {} before exporting.", entry.name).into());
+            return Err(
+                format!("Restore the exact staged {} before exporting.", entry.name).into(),
+            );
         }
         current.spectrum(entry)?;
     }
@@ -374,7 +519,12 @@ pub(super) fn publish(
     for sample in samples {
         let (name, bytes) = sample.spectrum.as_ref().ok_or("Missing spectrum.")?;
         let row = StringRecord::from(sample.row.clone());
-        let entry = Entry { id: sample.id, name: name.clone(), sha256: digest(bytes), click: click.into() };
+        let entry = Entry {
+            id: sample.id,
+            name: name.clone(),
+            sha256: digest(bytes),
+            click: click.into(),
+        };
         let target = current.data.join(name);
         written.push(target.clone());
         if let Some(i) = entries.iter().position(|other| other.id == sample.id) {
@@ -384,24 +534,41 @@ pub(super) fn publish(
                 return Err(format!("This sample already owns {}. Restore the same title and spectrum before correcting its result.", previous.name).into());
             }
             // A retry changes only the click time. Preserve the original visit.
-            if old.iter().enumerate().all(|(n, value)| n == 3 || Some(value) == row.get(n)) {
+            if old
+                .iter()
+                .enumerate()
+                .all(|(n, value)| n == 3 || Some(value) == row.get(n))
+            {
                 continue;
             }
             if !confirmed {
-                return Err(format!("{} has a saved result. Confirm the correction with Re-export.", name).into());
+                return Err(format!(
+                    "{name} has a saved result. Confirm the correction with Re-export."
+                )
+                .into());
             }
             *old = row;
             *previous = entry;
         } else {
-            if entries.iter().any(|other| other.name.eq_ignore_ascii_case(name)) {
-                return Err(format!("{name} belongs to a different submission. Check the sample number.").into());
+            if entries
+                .iter()
+                .any(|other| other.name.eq_ignore_ascii_case(name))
+            {
+                return Err(format!(
+                    "{name} belongs to a different submission. Check the sample number."
+                )
+                .into());
             }
             if files.remove(name) {
                 // Only reclaim an interrupted install recorded for this same UUID.
-                if !current.pending.as_ref().is_some_and(|index| index.entries.iter().any(|other| {
-                    other.id == entry.id && other.name == *name && other.sha256 == entry.sha256
-                })) {
-                    return Err(format!("Untracked spectrum {name}. Review it before exporting.").into());
+                if !current.pending.as_ref().is_some_and(|index| {
+                    index.entries.iter().any(|other| {
+                        other.id == entry.id && other.name == *name && other.sha256 == entry.sha256
+                    })
+                }) {
+                    return Err(
+                        format!("Untracked spectrum {name}. Review it before exporting.").into(),
+                    );
                 }
                 current.spectrum(&entry)?;
             } else if exists(&target)? {
@@ -414,43 +581,17 @@ pub(super) fn publish(
         }
     }
     if let Some(name) = files.first() {
-        return Err(format!("Unexpected {name} in BCCSU staging. Retry the interrupted batch or review the folder.").into());
+        return Err(format!(
+            "Unexpected {name} in BCCSU staging. Retry the interrupted batch or review the folder."
+        )
+        .into());
     }
-    check_rows(day, &current.rows, &entries)?;
-    let bytes = encode(&current.rows)?;
-    current.check_csv()?;
-    let index = Index { day: day.to_string(), csv_hash: digest(&bytes), entries };
-    if index.csv_hash == current.index.csv_hash && current.pending.is_none() {
-        return Ok(written);
-    }
-    let staged = temporary(&current.state, &bytes)?;
-    let pending = temporary(&current.state, &serde_json::to_vec(&index)?)?;
-    require_day(day)?;
-    pending.persist(current.state.join(PENDING))?;
-    sync(&current.state)?;
-    for (target, file) in additions {
-        require_day(day)?;
-        file.persist_noclobber(target)?;
-    }
-    sync(&current.data)?;
-    current.check_files(&index.entries, has_csv)?;
-    for entry in &index.entries {
-        current.spectrum(entry)?;
-    }
-    current.check_csv()?;
-    require_day(day)?;
-    if has_csv {
-        staged.persist(&csv)?;
-    } else {
-        staged.persist_noclobber(&csv)?;
-    }
-    sync(&current.data)?;
-    current.promote()?;
+    current.commit(entries, additions, &csv, has_csv)?;
     Ok(written)
 }
 
 pub(super) fn package(folder: &Path, day: Date) -> Result<PathBuf> {
-    let current = Day::open(folder, day, false)?;
+    let current = Staging::open(folder, day, false)?;
     if current.pending.is_some() {
         return Err("An export was interrupted. Retry that selection before packaging.".into());
     }
@@ -475,7 +616,11 @@ pub(super) fn package(folder: &Path, day: Date) -> Result<PathBuf> {
     current.check_csv()?;
     // Never replace a prior package or a sample ZIP, even with a custom title.
     for number in 1..=9999 {
-        let suffix = if number == 1 { String::new() } else { format!("-{number}") };
+        let suffix = if number == 1 {
+            String::new()
+        } else {
+            format!("-{number}")
+        };
         let path = folder.join(format!("BCCSU-{day}{suffix}.zip"));
         if !exists(&path)? {
             output.persist_noclobber(&path)?;

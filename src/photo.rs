@@ -22,7 +22,7 @@ pub struct Photo {
 }
 
 impl Photo {
-    /// Reads and validates a JPEG for byte-for-byte inclusion in the export.
+    /// Reads and validates a JPEG for preview and export.
     ///
     /// # Errors
     /// Returns an error for unsupported extensions, unreadable images, or images
@@ -84,7 +84,8 @@ impl Photo {
                 ImageFormat::Jpeg
             }
             "webp" => {
-                decode_webp(&bytes).ok_or_else(|| invalid("photo", "Invalid or oversized WebP photo."))?;
+                decode_webp(&bytes)
+                    .ok_or_else(|| invalid("photo", "Invalid or oversized WebP photo."))?;
                 ImageFormat::WebP
             }
             _ => return Err(invalid("photo", "Unsupported photo extension.")),
@@ -111,53 +112,35 @@ impl Photo {
         }
         let mut orientation = None;
         let frame = check_segments(bytes, |marker, payload, _| {
-            if marker == 0xe1 && orientation.is_none()
-                && let Some(exif) = payload.strip_prefix(b"Exif\0\0")
-            {
-                orientation = Orientation::from_exif_chunk(exif);
-            }
+            orientation = orientation.or_else(|| exif_orientation(marker, payload));
             Some(())
         })?;
-        if !valid_size(frame.width.into(), frame.height.into()) {
-            return None;
-        }
-        let mut pixels = if frame.arithmetic {
-            arithmetic_pixels(bytes)?
-        } else {
-            image::load_from_memory_with_format(bytes, ImageFormat::Jpeg).ok()?
-        };
-        if let Some(transform) = orientation {
-            pixels.apply_orientation(transform);
-        }
-        Some(pixels)
+        frame.display_pixels(bytes, orientation)
     }
 
-    /// Encode full-resolution RGB pixels only. A reopened WebP is already ready.
+    /// Encode the full-resolution display pixels as lossy WebP at quality 95.
     ///
     /// # Errors
     /// Returns an error if the image cannot be converted within the photo limit.
     pub fn into_webp(self) -> Result<Self, ExportError> {
-        if self.format == ImageFormat::WebP {
-            return Ok(self);
-        }
         let failed = || invalid("photo", "Could not convert the photo to WebP.");
         let rgb = Self::display_pixels(&self.bytes)
             .ok_or_else(failed)?
             .into_rgb8();
-        let mut bytes = Vec::new();
-        image::codecs::webp::WebPEncoder::new_lossless(&mut bytes)
-            .encode(
-                rgb.as_raw(),
-                rgb.width(),
-                rgb.height(),
-                image::ExtendedColorType::Rgb8,
-            )
+        let mut config = webp::WebPConfig::new().map_err(|()| failed())?;
+        config.lossless = 0;
+        config.quality = 95.0;
+        let bytes = webp::Encoder::from_rgb(rgb.as_raw(), rgb.width(), rgb.height())
+            .encode_advanced(&config)
             .map_err(|_| failed())?;
         if bytes.len() > MAX_PHOTO {
-            return Err(invalid("photo", "WebP exceeds 4 MiB. Choose a smaller photo or disable WebP."));
+            return Err(invalid(
+                "photo",
+                "WebP exceeds 4 MiB. Choose a smaller photo or disable WebP.",
+            ));
         }
         Ok(Self {
-            bytes,
+            bytes: bytes.to_vec(),
             format: ImageFormat::WebP,
         })
     }
@@ -174,15 +157,21 @@ impl Photo {
         self.into_bytes()
     }
 
-    /// Prepare only the ZIP member. Keep the source snapshot and its scan bytes intact.
+    /// Preserve JPEG scans unless stripping EXIF would change the displayed orientation.
     pub(crate) fn for_import(&self) -> Result<Cow<'_, [u8]>, ExportError> {
         if self.format == ImageFormat::WebP {
             return Ok(Cow::Borrowed(&self.bytes));
         }
         let mut seen_jfif = false;
         let mut copy: Option<Vec<u8>> = None;
+        let mut orientation = None;
         let mut next = 0;
-        check_segments(&self.bytes, |marker, payload, range| {
+        let frame = check_segments(&self.bytes, |marker, payload, range| {
+            orientation = orientation.or_else(|| exif_orientation(marker, payload));
+            if orientation.is_some_and(|value| value != Orientation::NoTransforms) {
+                // The encoder will produce a clean JPEG from the displayed pixels.
+                return Some(());
+            }
             if disallowed_metadata(marker, payload, &mut seen_jfif) {
                 let output = copy.get_or_insert_with(|| Vec::with_capacity(self.bytes.len()));
                 output.extend_from_slice(self.bytes.get(next..range.start)?);
@@ -192,6 +181,24 @@ impl Photo {
         })
         .ok_or_else(framing_error)?;
 
+        if orientation.is_some_and(|value| value != Orientation::NoTransforms) {
+            let pixels = frame
+                .display_pixels(&self.bytes, orientation)
+                .ok_or_else(framing_error)?
+                .into_rgb8();
+            let mut bytes = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 95)
+                .encode_image(&pixels)
+                .map_err(|_| invalid("photo", "Could not orient the JPEG."))?;
+            if bytes.len() > MAX_PHOTO {
+                return Err(invalid(
+                    "photo",
+                    "Oriented JPEG exceeds 4 MiB. Choose a smaller photo.",
+                ));
+            }
+            validate(&bytes, Metadata::Importer)?;
+            return Ok(Cow::Owned(bytes));
+        }
         let Some(mut copy) = copy else {
             // Construction already decoded these exact bytes, and the marker
             // pass above confirmed that they need no importer-side stripping.
@@ -203,23 +210,34 @@ impl Photo {
     }
 }
 
+fn exif_orientation(marker: u8, payload: &[u8]) -> Option<Orientation> {
+    if marker != 0xe1 {
+        return None;
+    }
+    Orientation::from_exif_chunk(payload.strip_prefix(b"Exif\0\0")?)
+}
+
 fn valid_size(width: u32, height: u32) -> bool {
-    (1..=MAX_SIDE).contains(&width) && (1..=MAX_SIDE).contains(&height)
+    (1..=MAX_SIDE).contains(&width)
+        && (1..=MAX_SIDE).contains(&height)
         && width * height <= MAX_PIXELS
 }
 
 fn decode_webp(bytes: &[u8]) -> Option<DynamicImage> {
     // Exactly one simple bitstream, including RIFF's mandatory zero padding.
     // Reject VP8X (metadata or animation), extra chunks and trailing data.
-    if bytes.len() > MAX_PHOTO || !bytes.starts_with(b"RIFF")
+    if bytes.len() > MAX_PHOTO
+        || !bytes.starts_with(b"RIFF")
         || !matches!(bytes.get(8..16)?, b"WEBPVP8 " | b"WEBPVP8L")
     {
         return None;
     }
     let size = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?) as usize;
     let chunk = u32::from_le_bytes(bytes.get(16..20)?.try_into().ok()?) as usize;
-    if size != bytes.len() - 8 || chunk > MAX_PHOTO || 20 + chunk + chunk % 2 != bytes.len()
-        || (chunk % 2 != 0 && bytes.last() != Some(&0))
+    if size != bytes.len() - 8
+        || chunk > MAX_PHOTO
+        || 20 + chunk + chunk % 2 != bytes.len()
+        || (!chunk.is_multiple_of(2) && bytes.last() != Some(&0))
     {
         return None;
     }
@@ -284,7 +302,7 @@ enum Metadata {
     Importer,
 }
 
-fn framing_error() -> ExportError {
+const fn framing_error() -> ExportError {
     invalid(
         "photo",
         "The JPG/JPEG is incomplete, has invalid structure, or has bytes after its end marker.",
@@ -333,6 +351,27 @@ struct Frame {
     height: u16,
     components: u8,
     arithmetic: bool,
+}
+
+impl Frame {
+    fn display_pixels(
+        &self,
+        bytes: &[u8],
+        orientation: Option<Orientation>,
+    ) -> Option<DynamicImage> {
+        if !valid_size(self.width.into(), self.height.into()) {
+            return None;
+        }
+        let mut pixels = if self.arithmetic {
+            arithmetic_pixels(bytes)?
+        } else {
+            image::load_from_memory_with_format(bytes, ImageFormat::Jpeg).ok()?
+        };
+        if let Some(transform) = orientation {
+            pixels.apply_orientation(transform);
+        }
+        Some(pixels)
+    }
 }
 
 fn read_frame(marker: u8, payload: &[u8]) -> Option<Frame> {

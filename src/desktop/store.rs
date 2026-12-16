@@ -14,6 +14,10 @@ use uuid::Uuid;
 use super::model::{Draft, Result, Site, parse_visit, valid_date};
 
 #[derive(Clone, Deserialize, Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Independent settings and a migration marker are serialized as separate boolean keys"
+)]
 pub(super) struct Settings {
     pub(super) site: Site,
     pub(super) codes: [String; 2],

@@ -1,0 +1,10 @@
+# Incompatible transitive requirements in the locked desktop dependency graph.
+# Recheck with cargo tree --target all -d when upgrading the relevant dependencies.
+allowed-duplicate-crates = [
+    # Platform bindings used by winit, eframe, AccessKit and native dialogs.
+    "bitflags", "block2", "jni-sys", "objc2", "objc2-app-kit", "objc2-foundation",
+    "objc2-ui-kit", "objc2-uniform-type-identifiers", "windows-link", "windows-sys",
+    # OS support, compression, and derive macros.
+    "getrandom", "linux-raw-sys", "redox_syscall", "rustix", "miniz_oxide",
+    "syn", "thiserror", "thiserror-impl",
+]

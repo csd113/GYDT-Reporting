@@ -17,14 +17,19 @@ const fn strip(value: StripResult) -> &'static str {
 
 // Catalogue post IDs and official labels are the structured identities available
 // locally. Free-text Other and Unknown have no catalogue ID.
-fn substance<'a>(catalogue: &'a Catalogue, token: &'a str, other: Option<&'a str>) -> (&'a str, &'a str) {
-    if let Some(record) = token.parse().ok().and_then(|id| catalogue.get(id)) {
-        (token, &record.label)
-    } else if token == "other" {
-        ("", other.unwrap_or("Other"))
-    } else {
-        ("", "Unknown")
+fn substance<'a>(
+    catalogue: &'a Catalogue,
+    token: &'a str,
+    other: Option<&'a str>,
+) -> (&'a str, &'a str) {
+    if token == "other" {
+        return ("", other.unwrap_or("Other"));
     }
+    token
+        .parse()
+        .ok()
+        .and_then(|id| catalogue.get(id))
+        .map_or(("", "Unknown"), |record| (token, record.label.as_str()))
 }
 
 impl Payload<'_> {
@@ -34,9 +39,14 @@ impl Payload<'_> {
         report: &Reporting,
         notes: Option<&str>,
     ) -> Vec<String> {
-        let (expected, label) = substance(catalogue, &self.expected_substance, self.sold_as_other.as_deref());
+        let (expected, label) = substance(
+            catalogue,
+            &self.expected_substance,
+            self.sold_as_other.as_deref(),
+        );
         // Same rule as Import::expectedField after catalogue validation.
-        let matched = !expected.is_empty() && self.results.iter().any(|row| row.substance == expected);
+        let matched =
+            !expected.is_empty() && self.results.iter().any(|row| row.substance == expected);
         let usage = match self.pre_post_consumption {
             Consumption::Pre => "pre",
             Consumption::Post => "post",
@@ -56,7 +66,12 @@ impl Payload<'_> {
             self.city.unwrap_or(DEFAULT_PURCHASE_CITY).into(),
             report.province.clone(),
             report.technician.clone(),
-            if report.intake.mail_in { "True" } else { "False" }.into(),
+            if report.intake.mail_in {
+                "True"
+            } else {
+                "False"
+            }
+            .into(),
             "False".into(),
             String::new(),
             usage.into(),
@@ -78,7 +93,13 @@ impl Payload<'_> {
             let (id, name) = substance(catalogue, &result.substance, result.other.as_deref());
             row.push(id.into());
             row.push(name.into());
-            row.push(result.percentage.strip_suffix('%').unwrap_or_default().into());
+            row.push(
+                result
+                    .percentage
+                    .strip_suffix('%')
+                    .unwrap_or_default()
+                    .into(),
+            );
         }
         row.resize(55, String::new());
         row.extend([

@@ -14,7 +14,8 @@ use zip::{CompressionMethod, System, ZipWriter, write::SimpleFileOptions};
 
 use crate::{
     AdverseEvents, Catalogue, CollectionSite, Consumption, ExportError, OpusSource, Profile,
-    Reporting, Sample, Strips, Substance, draft, invalid, live_textures, opus::MAX_BATCH_OPUS_BYTES, sha256,
+    Reporting, Sample, Strips, Substance, draft, invalid, live_textures,
+    opus::MAX_BATCH_OPUS_BYTES, sha256,
 };
 
 const MAX_MANIFEST: usize = 8 * 1024;
@@ -111,7 +112,7 @@ pub struct ExportRequest<'a> {
     pub confirmed_reexports: &'a [Uuid],
 }
 
-pub(crate) struct Artifact {
+pub struct Artifact {
     pub(crate) name: String,
     pub(crate) bytes: Vec<u8>,
 }
@@ -124,16 +125,21 @@ pub struct PreparedExport {
 }
 
 impl PreparedExport {
-    /// A destination guard for an export that has no WordPress artifacts.
+    /// A destination guard for an export that has no `WordPress` artifacts.
     #[must_use]
-    pub fn empty() -> Self {
-        Self { outputs: Vec::new(), history: Vec::new(), opus_source: None }
+    pub const fn empty() -> Self {
+        Self {
+            outputs: Vec::new(),
+            history: Vec::new(),
+            opus_source: None,
+        }
     }
 
     /// Exclude already published artifacts from a retry. The caller must keep
     /// their fingerprints and recheck them at publication.
     pub fn skip_published(&mut self, mut published: impl FnMut(&str, &[u8]) -> bool) {
-        self.outputs.retain(|artifact| !published(&artifact.name, &artifact.bytes));
+        self.outputs
+            .retain(|artifact| !published(&artifact.name, &artifact.bytes));
     }
 
     /// The exact filenames to show before writing or approving replacements.
@@ -159,7 +165,7 @@ impl PreparedExport {
 }
 
 #[derive(Serialize)]
-pub(crate) struct Payload<'a> {
+pub struct Payload<'a> {
     pub(crate) submission_number: String,
     visit: u32,
     site: &'a str,
@@ -193,7 +199,7 @@ pub(crate) struct Payload<'a> {
 }
 
 #[derive(Serialize)]
-pub(crate) struct Detection {
+pub struct Detection {
     pub(crate) substance: String,
     pub(crate) percentage: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -350,7 +356,10 @@ pub fn prepare_reporting_export(
     if !reporting.is_empty()
         && (reporting.len() != samples.len() || reporting.iter().any(|value| !value.valid()))
     {
-        return Err(invalid("reporting", "Review the visit date and advanced fields."));
+        return Err(invalid(
+            "reporting",
+            "Review the visit date and advanced fields.",
+        ));
     }
     if !spectra.is_empty() && spectra.len() != samples.len() {
         return Err(ExportError::Opus(
@@ -380,7 +389,7 @@ pub struct DailySample {
 }
 
 /// Validate the entire selection before taking the first instrument snapshot.
-/// No WordPress archives, photos, client details or code words are produced here.
+/// No `WordPress` archives, photos, client details or code words are produced here.
 /// # Errors
 /// Returns an error for an invalid submission, duplicate or unreadable spectrum.
 pub fn prepare_daily_samples(
@@ -394,13 +403,28 @@ pub fn prepare_daily_samples(
     if samples.is_empty() || samples.len() != spectra.len() || samples.len() != reporting.len() {
         return Err(invalid("selection", "Review the selected samples."));
     }
-    let media = BatchMedia { opus, spectra, ..BatchMedia::default() };
-    let payloads = samples.iter().map(|sample| {
-        validate(sample, profile.catalogue(), profile.site(sample.site).token())
-    }).collect::<Result<Vec<_>, _>>()?;
+    let media = BatchMedia {
+        opus,
+        spectra,
+        ..BatchMedia::default()
+    };
+    let payloads = samples
+        .iter()
+        .map(|sample| {
+            validate(
+                sample,
+                profile.catalogue(),
+                profile.site(sample.site).token(),
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     collect_history(samples, &payloads, &request)?;
     let mut total = 0;
-    samples.iter().zip(&payloads).zip(reporting).enumerate()
+    samples
+        .iter()
+        .zip(&payloads)
+        .zip(reporting)
+        .enumerate()
         .map(|(index, ((sample, payload), report))| {
             let spectrum = media.spectrum(index, payload, &mut total)?;
             Ok(DailySample {
@@ -439,15 +463,8 @@ fn snapshot(
     })
 }
 
-fn prepare<'a>(
-    samples: &mut [Sample],
-    catalogue: &Catalogue,
-    templates: &draft::Templates,
-    site_token: impl Fn(CollectionSite) -> &'a str,
-    request: ExportRequest<'_>,
-    media: BatchMedia<'_>,
-) -> Result<PreparedExport, ExportError> {
-    let contact = draft::validate_contact(request.contact)?;
+fn visit_contact<'a>(samples: &[Sample], contact: Contact<'a>) -> Result<Contact<'a>, ExportError> {
+    let contact = draft::validate_contact(contact)?;
     if !matches!(contact, Contact::WordPressOnly)
         && let Some((first, rest)) = samples.split_first()
         && rest.iter().any(|sample| {
@@ -457,6 +474,18 @@ fn prepare<'a>(
     {
         return Err(ExportError::MixedContactVisit);
     }
+    Ok(contact)
+}
+
+fn prepare<'a>(
+    samples: &mut [Sample],
+    catalogue: &Catalogue,
+    templates: &draft::Templates,
+    site_token: impl Fn(CollectionSite) -> &'a str,
+    request: ExportRequest<'_>,
+    media: BatchMedia<'_>,
+) -> Result<PreparedExport, ExportError> {
+    let contact = visit_contact(samples, request.contact)?;
     let mut payloads = samples
         .iter()
         .enumerate()
@@ -474,7 +503,7 @@ fn prepare<'a>(
         .ok_or_else(|| invalid("selection", "Select at least one sample."))?;
     let first_stem = filename_stem(&first.submission_number);
     let history = collect_history(samples, &payloads, &request)?;
-    if request.exported_at.to_zoned(TimeZone::UTC).year() < 1 {
+    if request.exported_at.to_zoned_datetime(TimeZone::UTC).year() < 1 {
         return Err(invalid(
             "export timestamp",
             "Use a UTC timestamp in years 0001–9999.",
@@ -517,15 +546,18 @@ fn prepare<'a>(
             default_reporting = Reporting::new(
                 crate::Intake::default(),
                 request.exported_at,
-                TimeZone::try_system().map_err(|_| invalid("visit date", "Check the system time zone."))?,
+                TimeZone::try_system()
+                    .map_err(|_| invalid("visit date", "Check the system time zone."))?,
             );
             &default_reporting
         };
         let bytes = package(
-            reporting,
+            &ResultData {
+                sample: payload,
+                reporting,
+            },
             sample.id,
             photo.as_ref().or(sample.photo.as_ref()),
-            payload,
             &stem,
             &exported_at,
             catalogue.version(),
@@ -663,7 +695,7 @@ fn validate_identity(sample: &Sample) -> Result<(), ExportError> {
     }
     let zone = TimeZone::get("America/Vancouver")
         .map_err(|_| invalid("collection date", "The Vancouver time zone is unavailable."))?;
-    zone.to_ambiguous_zoned(sample.collection_date.at(0, 0, 0, 0))
+    zone.to_ambiguous_zoned_datetime(sample.collection_date.at(0, 0, 0, 0))
         .unambiguous()
         .map_err(|_| {
             invalid(
@@ -806,7 +838,7 @@ fn reserve_code(reserved: &mut HashSet<String>, start: u32) -> Result<String, Ex
     Err(invalid("code word", "Enter a code word for this sample."))
 }
 
-pub(crate) fn filename_stem(title: &str) -> String {
+pub fn filename_stem(title: &str) -> String {
     let base = title
         .split('.')
         .next()
@@ -921,23 +953,23 @@ fn collect_history(
     Ok(history)
 }
 
+#[derive(Serialize)]
+struct ResultData<'a> {
+    #[serde(flatten)]
+    sample: &'a Payload<'a>,
+    reporting: &'a Reporting,
+}
+
 fn package(
-    reporting: &Reporting,
+    result: &ResultData<'_>,
     sample_id: Uuid,
     photo: Option<&crate::Photo>,
-    payload: &Payload<'_>,
     stem: &str,
     exported_at: &str,
     catalogue_version: &str,
     spectrum: Option<(&str, &[u8])>,
 ) -> Result<Vec<u8>, ExportError> {
-    #[derive(Serialize)]
-    struct ResultData<'a> {
-        #[serde(flatten)]
-        sample: &'a Payload<'a>,
-        reporting: &'a Reporting,
-    }
-    let data = serde_json::to_vec(&ResultData { sample: payload, reporting })?;
+    let data = serde_json::to_vec(result)?;
     if data.len() > MAX_DATA {
         return Err(invalid(
             "sample data",

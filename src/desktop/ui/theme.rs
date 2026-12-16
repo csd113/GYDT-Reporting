@@ -234,7 +234,7 @@ mod tests {
     #[test]
     fn accent_and_outline_tessellate_together() {
         let ctx = Context::default();
-        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             let rect = Rect::from_min_size(pos2(40.0, 40.0), vec2(170.0, CONTROL_HEIGHT));
             ui.painter()
                 .add(accent_shape(rect, egui::CornerRadius::same(7), true, false));
@@ -245,6 +245,7 @@ mod tests {
                 egui::StrokeKind::Outside,
             );
         });
+        output.textures_delta.clear();
         assert!(
             !ctx.tessellate(output.shapes, output.pixels_per_point)
                 .is_empty()

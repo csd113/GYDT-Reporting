@@ -37,7 +37,10 @@ impl Reporting {
     #[must_use]
     pub fn new(intake: Intake, instant: Timestamp, zone: TimeZone) -> Self {
         Self {
-            visit_date: instant.to_zoned(zone).strftime("%Y-%m-%d %H:%M:%S").to_string(),
+            visit_date: instant
+                .to_zoned_datetime(zone)
+                .strftime("%Y-%m-%d %H:%M:%S")
+                .to_string(),
             intake,
             province: "BC".into(),
             technician: "GYDT-tech".into(),
@@ -50,9 +53,9 @@ impl Reporting {
     #[must_use]
     pub fn valid(&self) -> bool {
         let format = "%Y-%m-%d %H:%M:%S";
-        DateTime::strptime(format, &self.visit_date)
-            .is_ok_and(|date| date.year() >= 1000 && date.strftime(format).to_string() == self.visit_date)
-            && self.province == "BC"
+        DateTime::strptime(format, &self.visit_date).is_ok_and(|date| {
+            date.year() >= 1000 && date.strftime(format).to_string() == self.visit_date
+        }) && self.province == "BC"
             && self.technician == "GYDT-tech"
             && !self.collected_offsite
             && self.technician_witness_disposal

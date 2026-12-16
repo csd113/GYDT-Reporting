@@ -2,11 +2,13 @@
 name = "gydt-results-compiler"
 version = "1.0.8"
 edition = "2024"
+publish = false
 rust-version = "1.100.1"
 
 [dependencies]
 csv = "1.4.0"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "webp"] }
+webp = { version = "0.3.1", default-features = false }
 oxiarc-jpeg = { version = "=0.4.2", default-features = false, features = ["arithmetic"] }
 base64 = "0.23.1"
 gamut-core = "2.0.1"

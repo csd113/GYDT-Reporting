@@ -8,8 +8,8 @@ use std::{
 
 use eframe::egui;
 use gydt_results_compiler::{
-    ConflictSnapshot, Contact, ExportRequest, OpusSource, PreparedExport, Profile, Spectrum,
-    DailySample, Reporting, WriteError, WriteSuccess, prepare_daily_samples, prepare_reporting_export,
+    ConflictSnapshot, Contact, DailySample, ExportRequest, OpusSource, PreparedExport, Profile,
+    Reporting, Spectrum, WriteError, WriteSuccess, prepare_daily_samples, prepare_reporting_export,
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 
@@ -45,17 +45,29 @@ pub(super) struct Click {
 }
 
 impl Click {
+    fn reports(&self, drafts: &[Draft]) -> Vec<Reporting> {
+        drafts
+            .iter()
+            .map(|draft| Reporting::new(draft.intake, self.instant, self.zone.clone()))
+            .collect()
+    }
+
     pub(super) fn now() -> Result<Self> {
         let instant = Timestamp::now();
         Ok(Self {
-            day: instant.to_zoned(TimeZone::get("America/Vancouver")?).date(),
+            day: instant
+                .to_zoned_datetime(TimeZone::get("America/Vancouver")?)
+                .date(),
             instant,
             zone: TimeZone::try_system()?,
         })
     }
 
     fn local(&self) -> String {
-        self.instant.to_zoned(self.zone.clone()).strftime("%Y-%m-%dT%H:%M:%S%:z").to_string()
+        self.instant
+            .to_zoned_datetime(self.zone.clone())
+            .strftime("%Y-%m-%dT%H:%M:%S%:z")
+            .to_string()
     }
 }
 
@@ -107,7 +119,7 @@ pub(super) struct Plan {
 }
 
 pub(super) struct Prepared {
-    pub(super) plan: Plan,
+    pub(super) plan: Box<Plan>,
     pub(super) needs_confirmation: Vec<String>,
 }
 
@@ -188,8 +200,15 @@ impl Worker {
         })
     }
 
-    pub(super) fn package(&mut self, ctx: &egui::Context, folder: PathBuf, day: Date) -> Result<()> {
-        self.run(ctx, move || Event::Packaged(super::bccsu::package(&folder, day)))
+    pub(super) fn package(
+        &mut self,
+        ctx: &egui::Context,
+        folder: PathBuf,
+        day: Date,
+    ) -> Result<()> {
+        self.run(ctx, move || {
+            Event::Packaged(super::bccsu::package(&folder, day))
+        })
     }
 
     pub(super) fn write(
@@ -265,7 +284,10 @@ impl Plan {
         before_publish: impl FnOnce() -> io::Result<()>,
     ) -> std::result::Result<WriteSuccess, WriteError> {
         if !self.wordpress || self.preparation_error.is_some() {
-            return Ok(WriteSuccess { written: Vec::new(), cleanup_warning: None });
+            return Ok(WriteSuccess {
+                written: Vec::new(),
+                cleanup_warning: None,
+            });
         }
         let check = || {
             before_publish()?;
@@ -273,14 +295,22 @@ impl Plan {
                 let bytes = archive::read_file(path, 5 * 1024 * 1024, "previous export")
                     .map_err(io::Error::other)?;
                 if digest(&bytes) != *hash {
-                    return Err(io::Error::other("A completed output changed. Review it and start Export again."));
+                    return Err(io::Error::other(
+                        "A completed output changed. Review it and start Export again.",
+                    ));
                 }
             }
             Ok(())
         };
         let mut success = if self.output.filenames().len() == 0 {
-            check().map_err(|error| WriteError::Prepare { path: self.folder().to_owned(), error })?;
-            Ok(WriteSuccess { written: Vec::new(), cleanup_warning: None })
+            check().map_err(|error| WriteError::Prepare {
+                path: self.folder().to_owned(),
+                error,
+            })?;
+            Ok(WriteSuccess {
+                written: Vec::new(),
+                cleanup_warning: None,
+            })
         } else if let Some(app_data) = &self.app_data {
             self.output.write_with_local_staging_checked(
                 self.folder(),
@@ -295,7 +325,9 @@ impl Plan {
             })?;
             self.output.write(self.folder(), Some(&self.approved))
         }?;
-        success.written.extend(self.retained.iter().map(|(path, _)| path.clone()));
+        success
+            .written
+            .extend(self.retained.iter().map(|(path, _)| path.clone()));
         Ok(success)
     }
 }
@@ -344,46 +376,37 @@ pub(super) fn prepare(
     )
 }
 
-fn prepare_at(
-    selection: &Selection,
-    drafts: &mut [Draft],
-    destination: &Destination,
-    history: &[History],
-    profile: &Profile,
-) -> Result<Prepared> {
-    let folder = destination.folder.as_path();
-    let app_data = destination.app_data.as_deref();
-    let opus_folder = destination.opus_folder.as_deref();
-    let mut samples = drafts
+fn export_samples(drafts: &[Draft]) -> Result<Vec<gydt_results_compiler::Sample>> {
+    drafts
         .iter()
         .enumerate()
         .map(|(index, draft)| {
-            draft
-                .export_fields()
-                .map_err(|error| format!("Sample {} ({}). {error}", index + 1, draft.tab_label()))
+            draft.export_fields().map_err(|error| {
+                format!("Sample {} ({}). {error}", index + 1, draft.tab_label()).into()
+            })
         })
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    let history = history
-        .iter()
-        .map(History::entry)
-        .collect::<Result<Vec<_>>>()?;
-    let confirmed_reexports: Vec<_> = drafts
-        .iter()
-        .filter(|_| selection.confirmed)
-        .map(|draft| draft.id)
-        .collect();
+        .collect()
+}
+
+fn selected_spectra<'a>(
+    drafts: &'a [Draft],
+    destination: &Destination,
+) -> Result<(Vec<Spectrum<'a>>, Option<OpusSource>)> {
+    let opus_folder = destination.opus_folder.as_deref();
     let spectra = drafts
         .iter()
-        .map(|draft| match &draft.spectrum {
-            Some(original) => match original.choice {
-                SpectrumChoice::Keep => Spectrum::Original {
-                    name: &original.name,
-                    bytes: &original.bytes,
-                },
-                SpectrumChoice::Remove => Spectrum::Omit,
-                SpectrumChoice::Replace => Spectrum::Settings,
-            },
-            None => Spectrum::Settings,
+        .map(|draft| {
+            draft
+                .spectrum
+                .as_ref()
+                .map_or(Spectrum::Settings, |original| match original.choice {
+                    SpectrumChoice::Keep => Spectrum::Original {
+                        name: &original.name,
+                        bytes: &original.bytes,
+                    },
+                    SpectrumChoice::Remove => Spectrum::Omit,
+                    SpectrumChoice::Replace => Spectrum::Settings,
+                })
         })
         .collect::<Vec<_>>();
     if opus_folder.is_none()
@@ -398,86 +421,158 @@ fn prepare_at(
     }
     let opus = opus_folder
         .filter(|_| spectra.iter().any(|s| matches!(s, Spectrum::Settings)))
-        .map(|source| OpusSource::new(source, folder))
+        .map(|source| OpusSource::new(source, &destination.folder))
         .transpose()?;
-    let reports = drafts.iter().map(|draft| {
-        Reporting::new(draft.intake, destination.click.instant, destination.click.zone.clone())
-    }).collect::<Vec<_>>();
+    Ok((spectra, opus))
+}
+
+fn export_photo(
+    drafts: &[Draft],
+    index: usize,
+    use_webp: bool,
+) -> std::result::Result<Option<gydt_results_compiler::Photo>, gydt_results_compiler::ExportError> {
+    drafts
+        .get(index)
+        .ok_or(gydt_results_compiler::ExportError::InvalidField {
+            field: "selection",
+            reason: "The photo selection changed. Review this batch.",
+        })?
+        .photo
+        .as_ref()
+        .map(|copy| {
+            let photo = copy.prepare()?;
+            if use_webp {
+                photo.into_webp()
+            } else {
+                Ok(photo)
+            }
+        })
+        .transpose()
+}
+
+fn retain_matching(output: &mut PreparedExport, folder: &Path) -> Vec<(PathBuf, String)> {
+    let mut retained = Vec::new();
+    output.skip_published(|name, bytes| {
+        let path = folder.join(name);
+        let Ok(prior) = archive::read_file(&path, 5 * 1024 * 1024, "existing export") else {
+            return false;
+        };
+        let hash = digest(&prior);
+        let same = if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        {
+            archive::same_result(prior, bytes).unwrap_or(false)
+        } else {
+            prior == bytes
+        };
+        if same {
+            retained.push((path, hash));
+        }
+        same
+    });
+    retained
+}
+
+fn export_contact(drafts: &[Draft], skip_draft: bool) -> Result<Contact<'_>> {
+    let recipient = if skip_draft {
+        None
+    } else {
+        batch_recipient(drafts)?
+    };
+    Ok(
+        recipient.map_or(Contact::WordPressOnly, |(channel, address)| {
+            channel.contact(address)
+        }),
+    )
+}
+
+fn frozen_spectra(batch: &[DailySample]) -> Vec<Spectrum<'_>> {
+    // Never ask the instrument for a second snapshot in combined mode.
+    // Retain the source handle for the existing destination identity guard.
+    batch
+        .iter()
+        .map(|sample| match &sample.spectrum {
+            Some((name, bytes)) => Spectrum::Original { name, bytes },
+            None => Spectrum::Omit,
+        })
+        .collect()
+}
+
+fn prepare_at(
+    selection: &Selection,
+    drafts: &mut [Draft],
+    destination: &Destination,
+    history: &[History],
+    profile: &Profile,
+) -> Result<Prepared> {
+    let folder = destination.folder.as_path();
+    let app_data = destination.app_data.as_deref();
+    let mut samples = export_samples(drafts)?;
+    let history = history
+        .iter()
+        .map(History::entry)
+        .collect::<Result<Vec<_>>>()?;
+    let confirmed_reexports: Vec<_> = drafts
+        .iter()
+        .filter(|_| selection.confirmed)
+        .map(|draft| draft.id)
+        .collect();
+    let (spectra, opus) = selected_spectra(drafts, destination)?;
+    let reports = destination.click.reports(drafts);
     let request = ExportRequest {
         contact: Contact::WordPressOnly,
         exported_at: Timestamp::now(),
         history: &history,
         confirmed_reexports: &confirmed_reexports,
     };
-    let daily = (destination.mode != Mode::WordPress).then(|| {
-        prepare_daily_samples(&samples, profile, request, opus.as_ref(), &spectra, &reports)
-    }).transpose()?;
+    let daily = (destination.mode != Mode::WordPress)
+        .then(|| {
+            prepare_daily_samples(
+                &samples,
+                profile,
+                request,
+                opus.as_ref(),
+                &spectra,
+                &reports,
+            )
+        })
+        .transpose()?;
     let wordpress = destination.mode != Mode::Bccsu;
     let mut preparation_error = None;
     let prepared = wordpress.then(|| -> Result<_> {
-        let recipient = if selection.wordpress_only { None } else { batch_recipient(&*drafts)? };
-        let contact = recipient.map_or(Contact::WordPressOnly, |(channel, address)| {
-            channel.contact(address)
-        });
-        // Never ask the instrument for a second snapshot in combined mode.
-        // Retain the source handle for the existing destination identity guard.
-        let frozen: Option<Vec<_>> = daily.as_ref().map(|batch| batch.iter().map(|sample| {
-            match &sample.spectrum {
-                Some((name, bytes)) => Spectrum::Original { name, bytes },
-                None => Spectrum::Omit,
-            }
-        }).collect());
+        let contact = export_contact(drafts, selection.wordpress_only)?;
+        let frozen = daily.as_deref().map(frozen_spectra);
         let mut output = prepare_reporting_export(
             &mut samples,
             profile,
             ExportRequest { contact, ..request },
             opus.as_ref(),
             frozen.as_deref().unwrap_or(&spectra),
-            &|index| {
-                drafts.get(index)
-                    .ok_or(gydt_results_compiler::ExportError::InvalidField {
-                        field: "selection",
-                        reason: "The photo selection changed. Review this batch.",
-                    })?
-                    .photo.as_ref().map(|copy| {
-                        let photo = copy.prepare()?;
-                        if destination.use_webp { photo.into_webp() } else { Ok(photo) }
-                    }).transpose()
-            },
+            &|index| export_photo(drafts, index, destination.use_webp),
             &reports,
         )?;
         let summary = attachment_summary(drafts, &output);
-        let mut retained = Vec::new();
-        if daily.is_some() {
-            output.skip_published(|name, bytes| {
-                let path = folder.join(name);
-                let Ok(prior) = archive::read_file(&path, 5 * 1024 * 1024, "existing export") else {
-                    return false;
-                };
-                let hash = digest(&prior);
-                let same = if name.ends_with(".zip") {
-                    archive::same_result(prior, bytes).unwrap_or(false)
-                } else {
-                    prior == bytes
-                };
-                if same {
-                    retained.push((path, hash));
-                }
-                same
-            });
-        }
-        let approved = if let Some(app_data) = app_data {
-            output.inspect_with_local_staging(folder, app_data)
+        let retained = if daily.is_some() {
+            retain_matching(&mut output, folder)
         } else {
-            output.inspect_folder(folder)
-        }.map_err(|e| write_error(&e))?;
+            Vec::new()
+        };
+        let approved = app_data
+            .map_or_else(
+                || output.inspect_folder(folder),
+                |data| output.inspect_with_local_staging(folder, data),
+            )
+            .map_err(|e| write_error(&e))?;
         Ok((output, approved, summary, retained))
     });
     let (output, approved, (attachments, review_spectra), retained) = match prepared {
         Some(Ok(pair)) => pair,
         Some(Err(error)) if daily.is_none() => return Err(error),
         other => {
-            preparation_error = other.and_then(std::result::Result::err).map(|e| e.to_string());
+            preparation_error = other
+                .and_then(std::result::Result::err)
+                .map(|e| e.to_string());
             let output = PreparedExport::empty();
             let approved = output.inspect_folder(folder)?;
             (output, approved, (Vec::new(), false), Vec::new())
@@ -502,7 +597,7 @@ fn prepare_at(
     };
     let needs_confirmation = check_existing(&plan, profile)?;
     Ok(Prepared {
-        plan,
+        plan: Box::new(plan),
         needs_confirmation,
     })
 }
@@ -542,9 +637,12 @@ fn check_existing(plan: &Plan, profile: &Profile) -> Result<Vec<String>> {
     if plan.daily.is_some()
         && let Ok(ids) = super::bccsu::recorded_ids(plan.folder(), plan.click.day)
     {
-        same_sample.extend(plan.drafts.iter()
-            .filter(|draft| ids.contains(&draft.id))
-            .map(|draft| draft.title.clone()));
+        same_sample.extend(
+            plan.drafts
+                .iter()
+                .filter(|draft| ids.contains(&draft.id))
+                .map(|draft| draft.title.clone()),
+        );
     }
     if !plan.wordpress {
         return Ok(same_sample);

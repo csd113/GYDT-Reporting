@@ -8,7 +8,7 @@ use std::{
 use crate::{ExportError, package::filename_stem};
 
 pub const MAX_OPUS_BYTES: u64 = 4 * 1024 * 1024;
-pub(crate) const MAX_BATCH_OPUS_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_BATCH_OPUS_BYTES: usize = 32 * 1024 * 1024;
 
 /// Reusable, validated source directory for one export preparation.
 pub struct OpusSource {
@@ -128,7 +128,7 @@ impl OpusSource {
     }
 }
 
-pub(crate) fn member_name(title: &str) -> Option<String> {
+pub fn member_name(title: &str) -> Option<String> {
     (filename_stem(title) == title && !title.split('.').next().unwrap_or_default().ends_with(' '))
         .then(|| format!("{title}.0"))
 }

@@ -15,6 +15,19 @@ use super::{
     store::{Book, Sequence},
 };
 
+#[derive(Debug)]
+struct DroppedPath(std::path::PathBuf);
+
+impl eframe::egui::DroppedFile for DroppedPath {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> std::result::Result<Vec<u8>, String> {
+        fs::read(&self.0).map_err(|error| error.to_string())
+    }
+}
+
 pub(super) fn make_sample() -> Result<Draft> {
     let mut draft = Draft::fresh(Site::ExampleWest, "2026-11-22".parse()?)?;
     draft.title = "Synthetic / specimen".into();
@@ -266,13 +279,12 @@ fn dropping_a_zip_keeps_open_edits_and_legacy_records() -> Result<()> {
     let intake = current.draft.clone();
     let drop_file = |app: &mut super::App, path: &Path| {
         let input = eframe::egui::RawInput {
-            dropped_files: vec![eframe::egui::DroppedFile {
-                path: Some(path.to_owned()),
-                ..Default::default()
-            }],
+            dropped_files: vec![std::sync::Arc::new(DroppedPath(path.to_owned()))],
             ..Default::default()
         };
-        let _ = ctx.run_ui(input, |ui| app.dropped(ui.ctx()));
+        ctx.run_ui(input, |ui| app.dropped(ui.ctx()))
+            .textures_delta
+            .clear();
     };
     drop_file(&mut app, &zip);
     let reopened = app.tabs.last_mut().ok_or("Missing ZIP tab")?;
@@ -852,7 +864,7 @@ fn picker_exports_canonical_jpg_without_changing_source_or_image_bytes() -> Resu
 #[cfg(target_os = "windows")]
 #[test]
 fn dropped_photo_renames_without_overwriting_and_does_not_move_before_confirmation() -> Result<()> {
-    use eframe::egui::{DroppedFile, RawInput};
+    use eframe::egui::RawInput;
 
     let root = tempfile::tempdir()?;
     let (ctx, mut app) = open_app(root.path())?;
@@ -866,16 +878,15 @@ fn dropped_photo_renames_without_overwriting_and_does_not_move_before_confirmati
     let second = root.path().join("camera-two.jpeg");
     let target = root.path().join("SYNTHETIC-901.jpg");
     let send_drop = |app: &mut super::App, path: &Path| {
-        let _ = ctx.run_ui(
+        ctx.run_ui(
             RawInput {
-                dropped_files: vec![DroppedFile {
-                    path: Some(path.to_owned()),
-                    ..Default::default()
-                }],
+                dropped_files: vec![std::sync::Arc::new(DroppedPath(path.to_owned()))],
                 ..Default::default()
             },
             |ui| app.dropped(ui.ctx()),
-        );
+        )
+        .textures_delta
+        .clear();
     };
     fs::write(&first, &jpeg)?;
     fs::write(&second, &jpeg)?;
@@ -1561,7 +1572,7 @@ fn app_frame(
     events: Vec<eframe::egui::Event>,
 ) -> Result<eframe::egui::accesskit::TreeUpdate> {
     use eframe::egui::{Pos2, RawInput, Rect, vec2};
-    let output = ctx.run_ui(
+    let mut output = ctx.run_ui(
         RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1136.0, 823.0))),
             events,
@@ -1569,6 +1580,7 @@ fn app_frame(
         },
         |ui| app.show(ui),
     );
+    output.textures_delta.clear();
     Ok(output
         .platform_output
         .accesskit_update
@@ -1661,7 +1673,9 @@ fn tab_close_pointer_and_keyboard_keep_edits_and_discard_only_the_named_tab() ->
     let _ = app_frame(&ctx, &mut app, Vec::new())?;
     let tree = app_frame(&ctx, &mut app, Vec::new())?;
     let (_, close) = button(&tree, "Close Synthetic-Dirty")?;
-    let tree = click(&ctx, &mut app, close)?;
+    // Read the settled modal tree after egui's opening layout pass.
+    let _ = click(&ctx, &mut app, close)?;
+    let tree = app_frame(&ctx, &mut app, Vec::new())?;
     assert!(
         matches!(app.dialog, Some(Dialog::DiscardTab(ref req)) if req.token == dirty && req.warning == CloseWarning::NeverExported)
     );
@@ -1675,9 +1689,11 @@ fn tab_close_pointer_and_keyboard_keep_edits_and_discard_only_the_named_tab() ->
         saved_notes
     );
 
+    // Allow the modal layer to release focus before targeting the tab strip.
+    let _ = app_frame(&ctx, &mut app, Vec::new())?;
     let tree = app_frame(&ctx, &mut app, Vec::new())?;
     let (close_id, _) = button(&tree, "Close Synthetic-Dirty")?;
-    let _ = app_frame(
+    let focused = app_frame(
         &ctx,
         &mut app,
         vec![Event::AccessKitActionRequest(ActionRequest {
@@ -1687,7 +1703,9 @@ fn tab_close_pointer_and_keyboard_keep_edits_and_discard_only_the_named_tab() ->
             data: None,
         })],
     )?;
-    let tree = app_frame(&ctx, &mut app, press(Key::Enter))?;
+    assert_eq!(focused.focus, close_id);
+    let _ = app_frame(&ctx, &mut app, press(Key::Enter))?;
+    let tree = app_frame(&ctx, &mut app, Vec::new())?;
     assert!(matches!(app.dialog, Some(Dialog::DiscardTab(_))));
     assert_eq!(tree.focus, button(&tree, "Keep Editing")?.0);
     let _ = app_frame(&ctx, &mut app, press(Key::Enter))?;
@@ -1696,7 +1714,8 @@ fn tab_close_pointer_and_keyboard_keep_edits_and_discard_only_the_named_tab() ->
 
     let tree = app_frame(&ctx, &mut app, Vec::new())?;
     let (_, close) = button(&tree, "Close Synthetic-Dirty")?;
-    let tree = click(&ctx, &mut app, close)?;
+    let _ = click(&ctx, &mut app, close)?;
+    let tree = app_frame(&ctx, &mut app, Vec::new())?;
     let (_, discard) = button(&tree, "Discard and Close")?;
     app.tabs.swap(0, 1);
     app.select_tab(&ctx, 1);
@@ -1722,6 +1741,8 @@ fn worker_event(app: &mut super::App) -> Result<super::export::Event> {
 }
 
 fn set_qa_destination(app: &mut super::App, path: &Path) -> Result<()> {
+    // These lifecycle checks exercise ZIP writes without a daily OPUS source.
+    app.mode = super::export::Mode::WordPress;
     let day = super::analysis_day()?;
     if !app.book.settings.select_folder(path.to_owned(), day, day) {
         return Err("Missing synthetic output directory".into());
@@ -2111,7 +2132,7 @@ fn interrupted_batch_reserves_only_numbers_whose_zips_were_published() -> Result
     let Event::Prepared(job, _, prepared) = worker_event(&mut app)? else {
         return Err("Expected a prepared batch".into());
     };
-    let plan = Box::new(prepared?.plan);
+    let plan = prepared?.plan;
     // Introduce a destination conflict after the last pre-publish check, so the
     // real writer installs the first ZIP but cannot install the second one.
     let Err(error) = plan.write_checked(|| fs::create_dir(&second_zip)) else {

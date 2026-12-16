@@ -28,8 +28,7 @@ const EAST: &str = "3-901-2026-11-21-903";
 const FIRST_NOTE: &str = "Alpha & synthetic note";
 const SECOND_NOTE: &str = "Beta synthetic note";
 const STAFF_CODE: &str = "CEDAR  0002";
-const ROTATE_RIGHT_EXIF: &[u8] =
-    b"II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+const ORIENTATION_EXIF_HEADER: &[u8] = b"II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0";
 
 fn request(contact: Contact<'_>) -> TestResult<ExportRequest<'_>> {
     Ok(ExportRequest {
@@ -168,10 +167,16 @@ fn arithmetic_coded_photo_is_packaged_byte_for_byte() -> TestResult {
 #[test]
 fn camera_metadata_is_removed_only_from_the_export_copy() -> TestResult {
     let inputs = tempdir()?;
-    let output = tempdir()?;
     let path = inputs.path().join("input.jpg");
     let mut jpeg = Vec::new();
-    JpegEncoder::new(&mut jpeg).encode_image(&RgbImage::from_pixel(3, 2, Rgb([70, 120, 180])))?;
+    let pattern = RgbImage::from_fn(32, 16, |x, y| {
+        Rgb([
+            if x < 16 { 70 } else { 200 },
+            if y < 8 { 120 } else { 50 },
+            180,
+        ])
+    });
+    JpegEncoder::new(&mut jpeg).encode_image(&pattern)?;
     let tail = jpeg.strip_prefix(&[0xff, 0xd8]).ok_or("missing SOI")?;
     // Standard synthetic sRGB ICC profile generated with Little CMS.
     let srgb = STANDARD.decode(concat!(
@@ -187,30 +192,50 @@ fn camera_metadata_is_removed_only_from_the_export_copy() -> TestResult {
         "ALeHAAAY2XBhcmEAAAAAAAMAAAACZmYAAPKnAAANWQAAE9AAAApbY2hybQAAAAAAAwAAAACj1wAA",
         "VHsAAEzNAACZmgAAJmYAAA9c",
     ))?;
-    let mut camera = vec![0xff, 0xd8, 0xff, 0xe1, 0, 34];
-    camera.extend_from_slice(b"Exif\0\0");
-    camera.extend_from_slice(ROTATE_RIGHT_EXIF);
-    camera.extend_from_slice(&[0xff, 0xe2]);
-    let length = u16::try_from(srgb.len() + 16)?;
-    camera.extend_from_slice(&length.to_be_bytes());
-    camera.extend_from_slice(b"ICC_PROFILE\0\x01\x01");
-    camera.extend_from_slice(&srgb);
-    camera.extend_from_slice(&[0xff, 0xfe, 0, 5]);
-    camera.extend_from_slice(b"QA!");
-    camera.extend_from_slice(tail);
-    fs::write(&path, &camera)?;
+    let pixels = image::load_from_memory(&jpeg)?;
+    for (orientation, expected) in [
+        (1_u8, None),
+        (2, Some(pixels.fliph())),
+        (3, Some(pixels.rotate180())),
+        (4, Some(pixels.flipv())),
+        (5, Some(pixels.rotate90().fliph())),
+        (6, Some(pixels.rotate90())),
+        (7, Some(pixels.rotate90().flipv())),
+        (8, Some(pixels.rotate270())),
+    ] {
+        let output = tempdir()?;
+        let mut camera = vec![0xff, 0xd8, 0xff, 0xe1, 0, 34];
+        camera.extend_from_slice(b"Exif\0\0");
+        camera.extend_from_slice(ORIENTATION_EXIF_HEADER);
+        camera.extend_from_slice(&[orientation, 0, 0, 0, 0, 0, 0, 0]);
+        camera.extend_from_slice(&[0xff, 0xe2]);
+        let length = u16::try_from(srgb.len() + 16)?;
+        camera.extend_from_slice(&length.to_be_bytes());
+        camera.extend_from_slice(b"ICC_PROFILE\0\x01\x01");
+        camera.extend_from_slice(&srgb);
+        camera.extend_from_slice(&[0xff, 0xfe, 0, 5]);
+        camera.extend_from_slice(b"QA!");
+        camera.extend_from_slice(tail);
+        fs::write(&path, &camera)?;
 
-    let mut record = sample(EAST, CollectionSite::ExampleEast)?;
-    record.photo = Some(Photo::from_path(&path)?);
-    let export = prepare_export(
-        std::slice::from_mut(&mut record),
-        &Catalogue::bundled()?,
-        request(Contact::WordPressOnly)?,
-    )?;
-    export.write(output.path(), None)?;
-    verify_zip(output.path(), &record, Some(("jpg", &jpeg)))?;
-    assert_eq!(fs::read(&path)?, camera);
-    assert_eq!(Photo::from_path(&path)?.into_jpeg_bytes(), camera);
+        let mut record = sample(EAST, CollectionSite::ExampleEast)?;
+        record.photo = Some(Photo::from_path(&path)?);
+        let export = prepare_export(
+            std::slice::from_mut(&mut record),
+            &Catalogue::bundled()?,
+            request(Contact::WordPressOnly)?,
+        )?;
+        export.write(output.path(), None)?;
+        if let Some(image) = expected {
+            let mut oriented = Vec::new();
+            JpegEncoder::new_with_quality(&mut oriented, 95).encode_image(&image.into_rgb8())?;
+            verify_zip(output.path(), &record, Some(("jpg", &oriented)))?;
+        } else {
+            verify_zip(output.path(), &record, Some(("jpg", &jpeg)))?;
+        }
+        assert_eq!(fs::read(&path)?, camera);
+        assert_eq!(Photo::from_path(&path)?.into_jpeg_bytes(), camera);
+    }
     Ok(())
 }
 
@@ -248,7 +273,9 @@ fn bundled_vancouver_calendar_has_no_november_2026_rollback() -> TestResult {
         let local = local.parse::<DateTime>()?;
         let expected = utc.parse::<Timestamp>()?;
         assert_eq!(
-            zone.to_ambiguous_zoned(local).unambiguous()?.timestamp(),
+            zone.to_ambiguous_zoned_datetime(local)
+                .unambiguous()?
+                .timestamp(),
             expected
         );
     }
@@ -397,6 +424,12 @@ fn verify_zip(folder: &Path, sample: &Sample, photo: Option<(&str, &[u8])>) -> T
         payload.get("client"),
         Some(&Value::from(sample.code_word.clone()))
     );
+    verify_reporting(&payload)?;
+    verify_payload_keys(&payload, sample)?;
+    Ok(payload)
+}
+
+fn verify_payload_keys(payload: &Value, sample: &Sample) -> TestResult {
     let keys: BTreeSet<_> = payload
         .as_object()
         .ok_or("payload is not an object")?
@@ -405,6 +438,7 @@ fn verify_zip(folder: &Path, sample: &Sample, photo: Option<(&str, &[u8])>) -> T
         .collect();
     let mut expected = BTreeSet::from([
         "submission_number",
+        "reporting",
         "visit",
         "site",
         "analysis_date",
@@ -431,7 +465,26 @@ fn verify_zip(folder: &Path, sample: &Sample, photo: Option<(&str, &[u8])>) -> T
         expected.insert("texture_other");
     }
     assert_eq!(keys, expected);
-    Ok(payload)
+    Ok(())
+}
+
+fn verify_reporting(payload: &Value) -> TestResult {
+    let local = STAMP
+        .parse::<jiff::Timestamp>()?
+        .to_zoned_datetime(jiff::tz::TimeZone::try_system()?)
+        .strftime("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    assert_eq!(
+        payload.get("reporting"),
+        Some(&serde_json::json!({
+            "visit_date": local, "province": "BC", "technician": "GYDT-tech",
+            "collected_offsite": false, "technician_witness_disposal": true,
+            "saved_for_confirmatory": false,
+            "intake": {"mail_in": false, "alert_recommended": false,
+                       "confirmatory_lab": "", "flag_for_review": false}
+        }))
+    );
+    Ok(())
 }
 
 fn verify_entry(files: &Value, name: &str, bytes: &[u8]) -> TestResult {

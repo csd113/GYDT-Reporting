@@ -19,7 +19,7 @@ const HTML_PART: &str =
 const HTML_EXAMPLE_PREFIX: &str = " We have analyzed your\nsample under the code word ---";
 const BOUNDARY: &str = "gydt-results-alternative-1";
 
-pub(crate) struct Templates {
+pub struct Templates {
     email: String,
     sms: String,
 }
@@ -42,7 +42,7 @@ impl Templates {
     }
 }
 
-pub(crate) fn validate_contact(contact: Contact<'_>) -> Result<Contact<'_>, ExportError> {
+pub fn validate_contact(contact: Contact<'_>) -> Result<Contact<'_>, ExportError> {
     match contact {
         Contact::Email(address) => match address.trim() {
             "" => Ok(Contact::WordPressOnly),
@@ -98,7 +98,7 @@ fn mailbox(address: &str) -> bool {
         })
 }
 
-pub(crate) fn make(
+pub fn make(
     contact: Contact<'_>,
     catalogue: &Catalogue,
     templates: &Templates,
@@ -258,10 +258,10 @@ fn html_body(template: &str, summaries: &[String]) -> Result<String, ExportError
                     .replace('&', "&amp;")
                     .replace('<', "&lt;")
                     .replace('>', "&gt;");
-                match escaped.strip_prefix("Code word: ") {
-                    Some(code) => format!("Code word: {}", code.replace("  ", " &nbsp;")),
-                    None => escaped,
-                }
+                let Some(code) = escaped.strip_prefix("Code word: ") else {
+                    return escaped;
+                };
+                format!("Code word: {}", code.replace("  ", " &nbsp;"))
             })
             .collect::<Vec<_>>()
             .join("<br>");

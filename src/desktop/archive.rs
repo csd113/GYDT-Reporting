@@ -17,8 +17,7 @@ use zip::{CompressionMethod, ZipArchive, read::ZipFile};
 
 use super::model::{
     COLOURS, Channel, Draft, MAX_JPEG, PhotoCopy, Result, ResultRow, SHAPES, Selection, Site,
-    Strip, digest, filename_stem, flat_text, invalid, parse_range, pill_texture,
-    valid_date,
+    Strip, digest, filename_stem, flat_text, invalid, parse_range, pill_texture, valid_date,
 };
 
 const MANIFEST: &str = "manifest.json";
@@ -46,8 +45,8 @@ pub(super) fn read_file(path: &Path, max: u64, description: &str) -> Result<Vec<
 
 fn photo_ext(name: &str) -> Option<&str> {
     match name.rsplit_once('.')?.1 {
-        ext @ ("jpg" | "webp") => Some(ext),
-        _ => None,
+        "webp" => Some("webp"),
+        _ => super::model::photo_ext(name),
     }
 }
 
@@ -73,7 +72,9 @@ pub(super) fn reopen(path: &Path, profile: &Profile) -> Result<Draft> {
                 return Err("The sample photo name doesn't match the submission number.".into());
             }
             let bytes = members.remove(&name).ok_or("Missing photo member.")?;
-            let validated = gydt_results_compiler::Photo::from_archive(extension, bytes)?;
+            // Desktop archives may use .JPEG or mixed case. Exports stay canonical.
+            let format = if extension == "webp" { "webp" } else { "jpg" };
+            let validated = gydt_results_compiler::Photo::from_archive(format, bytes)?;
             let photo = PhotoCopy::new(&name, extension, &validated.into_bytes());
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>(photo)
         })
@@ -114,11 +115,6 @@ fn validated_members(path: &Path) -> Result<(Members, Uuid, Manifest)> {
 /// Match a previously completed Results ZIP by UUID and every requested
 /// member. A retry has a new manifest timestamp and local click time.
 pub(super) fn same_result(bytes: Vec<u8>, candidate: &[u8]) -> Result<bool> {
-    let (mut prior, id, manifest) = validated_bytes(bytes)?;
-    let (mut next, next_id, next_manifest) = validated_bytes(candidate.to_vec())?;
-    if id != next_id || manifest.catalogue_version != next_manifest.catalogue_version {
-        return Ok(false);
-    }
     fn content(members: &mut Members) -> Result<serde_json::Value> {
         members.remove(MANIFEST);
         let bytes = members.remove(DATA).ok_or("Missing sample data.")?;
@@ -127,10 +123,18 @@ pub(super) fn same_result(bytes: Vec<u8>, candidate: &[u8]) -> Result<bool> {
             return Err("Invalid archived reporting fields.".into());
         }
         let mut value: serde_json::Value = serde_json::from_slice(&bytes)?;
-        if let Some(report) = value.get_mut("reporting").and_then(serde_json::Value::as_object_mut) {
+        if let Some(report) = value
+            .get_mut("reporting")
+            .and_then(serde_json::Value::as_object_mut)
+        {
             report.remove("visit_date");
         }
         Ok(value)
+    }
+    let (mut prior, id, manifest) = validated_bytes(bytes)?;
+    let (mut next, next_id, next_manifest) = validated_bytes(candidate.to_vec())?;
+    if id != next_id || manifest.catalogue_version != next_manifest.catalogue_version {
+        return Ok(false);
     }
     Ok(content(&mut prior)? == content(&mut next)? && prior == next)
 }
@@ -436,7 +440,7 @@ impl Manifest {
             return Err("The ZIP has an invalid sample ID.".into());
         }
         let timestamp: Timestamp = self.exported_at.parse()?;
-        if timestamp.to_zoned(TimeZone::UTC).year() < 1
+        if timestamp.to_zoned_datetime(TimeZone::UTC).year() < 1
             || timestamp.strftime("%Y-%m-%dT%H:%M:%SZ").to_string() != self.exported_at
         {
             return Err("The ZIP has an invalid export timestamp.".into());
@@ -583,7 +587,7 @@ impl Payload {
         let collection =
             valid_date(&self.collection_date).ok_or("The ZIP has an invalid collection date.")?;
         let zone = TimeZone::get("America/Vancouver")?;
-        zone.to_ambiguous_zoned(collection.at(0, 0, 0, 0))
+        zone.to_ambiguous_zoned_datetime(collection.at(0, 0, 0, 0))
             .unambiguous()?;
         if valid_date(&self.analysis_date).is_none()
             || !(1..=2_147_483_647).contains(&self.visit)
