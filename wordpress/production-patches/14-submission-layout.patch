@@ -1,0 +1,164 @@
+--- a/gydt-sample-results-importer.php
++++ b/gydt-sample-results-importer.php
+@@ -177,14 +177,14 @@
+         wp_die('Import Sample Results isn’t available to this account or site. Ask an administrator.', '', ['response' => 403]);
+     }
+     ?>
+-    <div class="wrap">
++    <div class="wrap gydt-import-page">
+         <h1>Import Sample Results</h1>
+-        <p>Importer <?php echo esc_html(get_file_data(__FILE__, ['Version' => 'Version'])['Version']); ?> · Maximum ZIP size <?php echo esc_html(size_format(zipLimit(), 2)); ?>.
++        <p class="gydt-import-meta">Importer <?php echo esc_html(get_file_data(__FILE__, ['Version' => 'Version'])['Version']); ?> · Maximum ZIP size <?php echo esc_html(size_format(zipLimit(), 2)); ?>.
+             Each photo and spectrum must fit within 4 MiB. The full request, including form fields,
+             must fit the server POST limit of <?php echo esc_html(ini_get('post_max_size') ?: 'unlimited'); ?>.
+             A hosting provider may set a lower limit.</p>
+         <?php if (current_user_can('manage_options')) : ?>
+-        <details><summary>Import requirements</summary>
++        <details class="gydt-import-requirements"><summary>Import requirements</summary>
+             <p>Use WordPress 6.2+, 64-bit PHP 8.1+, mysqli, InnoDB, advisory locks, no external object cache,
+             the Vancouver timezone and matching Test Results ACF fields. MySQL 8 requires readable transaction
+             instrumentation. MariaDB uses its session transaction state. Check temporary and upload directory
+@@ -196,19 +196,20 @@
+                 wp_using_ext_object_cache() ? 'on' : 'off', wp_timezone_string())); ?></p>
+         </details>
+         <?php endif; ?>
+-        <form id="gydt-import-queue" data-limit="<?php echo (int) zipLimit(); ?>" action="<?php echo esc_url(add_query_arg('action', IMPORT_ACTION, admin_url('admin-post.php'))); ?>" method="post" enctype="multipart/form-data">
++        <form class="gydt-import-panel" id="gydt-import-queue" aria-labelledby="gydt-upload-heading" data-limit="<?php echo (int) zipLimit(); ?>" action="<?php echo esc_url(add_query_arg('action', IMPORT_ACTION, admin_url('admin-post.php'))); ?>" method="post" enctype="multipart/form-data">
+             <?php wp_nonce_field(IMPORT_ACTION, '_wpnonce', false); ?>
++            <h2 id="gydt-upload-heading">Upload sample ZIPs</h2>
+             <p id="gydt-upload-help">Choose or drop up to 20 sample ZIPs. Each successful import saves a draft. New photos and OPUS spectra go into the Media Library. Direct links may work even while the Result is a draft. Legacy private spectra keep their staff-only access. Review drafts in Test Results before publishing.</p>
+             <div id="gydt-zip-drop" role="group" aria-labelledby="gydt-drop-label" aria-describedby="gydt-upload-help">
+                 <strong id="gydt-drop-label">Drop sample ZIPs here</strong>
+             </div>
+-            <p><label for="gydt-sample-zip">Choose sample ZIPs</label>
++            <p class="gydt-file-picker"><label for="gydt-sample-zip">Choose sample ZIPs</label>
+                 <input type="file" name="sample_zip" id="gydt-sample-zip" accept=".zip" multiple aria-describedby="gydt-upload-help"></p>
+             <p id="gydt-queue-message" role="status"></p>
+             <ul id="gydt-queue-items" aria-label="Sample ZIP queue"></ul>
+             <noscript><p>Enable JavaScript to upload sample ZIPs.</p></noscript>
+         </form>
+-        <section id="gydt-history" aria-labelledby="gydt-history-heading"
++        <section class="gydt-import-panel" id="gydt-history" aria-labelledby="gydt-history-heading"
+             data-url="<?php echo esc_url(add_query_arg('action', ImportHistory::ACTION, admin_url('admin-post.php'))); ?>"
+             data-nonce="<?php echo esc_attr(wp_create_nonce(ImportHistory::ACTION)); ?>">
+             <h2 id="gydt-history-heading">Today’s uploads</h2>
+@@ -223,8 +224,9 @@
+             <p id="gydt-history-message" role="status" tabindex="-1"></p>
+             <ul id="gydt-history-items" aria-label="Today’s uploads"></ul>
+         </section>
+-        <section aria-label="Check ZIPs">
+-            <p><label for="gydt-check-zip">Check ZIPs without importing</label>
++        <section class="gydt-import-panel" aria-labelledby="gydt-check-heading">
++            <h2 id="gydt-check-heading">Check ZIPs without importing</h2>
++            <p class="gydt-file-picker"><label for="gydt-check-zip">Choose ZIPs to check</label>
+                 <input type="file" id="gydt-check-zip" accept=".zip" multiple aria-describedby="gydt-check-help"></p>
+             <p id="gydt-check-help" class="description">Choose the same ZIP to see whether a draft already exists. This won’t import it.</p>
+         </section>
+--- a/queue.css
++++ b/queue.css
+@@ -155,3 +155,105 @@
+ .wp-core-ui .button.gydt-hide-upload {
+     font-size: 1rem;
+ }
++
++.gydt-import-page {
++    max-width: 60rem;
++}
++
++.gydt-import-page .gydt-import-meta {
++    color: #50575e;
++}
++
++.gydt-import-page .gydt-import-requirements {
++    margin-block: 0.75rem 1rem;
++}
++
++.gydt-import-page summary {
++    cursor: pointer;
++}
++
++.gydt-import-page .gydt-import-panel {
++    box-sizing: border-box;
++    min-width: 0;
++    margin-block: 0.875rem;
++    padding: clamp(0.75rem, 3vw, 1.25rem);
++    border: 1px solid #c3c4c7;
++    border-radius: 6px;
++    background: #fff;
++}
++
++.gydt-import-page .gydt-import-panel > h2 {
++    margin: 0 0 0.5rem;
++    padding: 0;
++    font-size: 1rem;
++}
++
++.gydt-import-page .gydt-file-picker {
++    display: flex;
++    flex-wrap: wrap;
++    align-items: center;
++    gap: 0.375rem 0.75rem;
++    margin-block: 0.75rem 0;
++}
++
++.gydt-import-page .gydt-file-picker input {
++    box-sizing: border-box;
++    max-width: 100%;
++    margin: 0;
++}
++
++.gydt-import-page #gydt-zip-drop {
++    max-width: none;
++    background-color: #f6f7f7;
++}
++
++.gydt-import-page #gydt-zip-drop.is-dragging {
++    background-color: #f0f6fc;
++}
++
++.gydt-import-page #gydt-queue-items,
++.gydt-import-page #gydt-history-items {
++    max-width: none;
++    padding: 0;
++    list-style: none;
++}
++
++.gydt-import-page [role="status"]:empty {
++    margin: 0;
++}
++
++.gydt-import-page [hidden] {
++    display: none !important;
++}
++
++.gydt-import-page .gydt-history-row > strong,
++.gydt-import-page .gydt-row-number {
++    min-width: 0;
++    overflow-wrap: anywhere;
++}
++
++.gydt-import-page .gydt-row-actions {
++    display: flex;
++    flex-wrap: wrap;
++    justify-content: flex-end;
++    gap: 0.375rem;
++}
++
++.gydt-import-page .gydt-row-actions button {
++    margin-inline-start: 0;
++}
++
++@media (max-width: 600px) {
++    .gydt-import-page .gydt-row-summary {
++        grid-template-columns: 1.5rem minmax(0, 1fr);
++    }
++
++    .gydt-import-page .gydt-row-actions {
++        grid-column: 2;
++        justify-content: flex-start;
++    }
++
++    .gydt-import-page .gydt-history-row {
++        grid-template-columns: minmax(0, 1fr);
++    }
++}
