@@ -21,8 +21,8 @@ use super::{
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub(super) enum Mode {
-    #[default]
     Combined,
+    #[default]
     WordPress,
     Bccsu,
 }

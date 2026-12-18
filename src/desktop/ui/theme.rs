@@ -40,7 +40,8 @@ pub(in crate::desktop) fn configure(ctx: &Context) {
     visuals.panel_fill = WASH;
     visuals.window_fill = SURFACE;
     visuals.extreme_bg_color = SURFACE;
-    visuals.selection.bg_fill = ACCENT_SUBTLE;
+    // Keep selected text visible even on the tinted submission field.
+    visuals.selection.bg_fill = Color32::from_rgb(166, 194, 251);
     visuals.selection.stroke = Stroke::new(1.75_f32, FOCUS);
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
     for (widget, fill, border) in [

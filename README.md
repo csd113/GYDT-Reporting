@@ -38,11 +38,12 @@ Enter a substance for every partly filled result row or clear the row.
 
 | Destination beside Export | Files saved |
 | --- | --- |
-| **WordPress + BCCSU** (default) | Both outputs below |
-| **WordPress only** | One Results ZIP per sample, a separate copy of any attached spectrum and optional client draft |
+| **WordPress only** (default) | One Results ZIP per sample, a separate copy of any attached spectrum and optional client draft |
+| **WordPress + BCCSU** | Both WordPress and BCCSU outputs |
 | **BCCSU only** | A row in `bccsu-export-data/testresults.csv` and the matching `.0` file. No client draft or photo |
 
-The destination stays selected across samples. If OPUS is off and a spectrum
+The app starts with **WordPress only**. Your choice applies to single samples
+and batches until you close the app. If OPUS is off and a spectrum
 is missing, **WordPress only** in the warning applies to this export once.
 For a batch, choose **+ → Export open samples…**. **Skip client draft** only
 controls messaging. Leaving contact blank has the same effect.

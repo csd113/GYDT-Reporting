@@ -2190,7 +2190,8 @@ fn combined_export_retries_and_packages_the_same_sample_without_contact_details(
     let day = super::analysis_day()?;
     let folder = output.path();
     assert!(app.book.settings.select_folder(folder.to_owned(), day, day));
-    assert!(app.mode == Mode::Combined);
+    assert!(app.mode == Mode::WordPress);
+    app.mode = Mode::Combined;
     app.dialog = None;
     let mut draft = make_sample()?;
     draft.title = format!("3-011-{day}-001");
@@ -2293,6 +2294,7 @@ fn missing_opus_offers_wordpress_for_this_export_only() -> Result<()> {
             .select_folder(output.path().into(), day, day)
     );
     app.dialog = None;
+    app.mode = Mode::Combined;
     let mut draft = make_sample()?;
     draft.title = "Synthetic-001".into();
     app.push_tab(&ctx, draft, TabOrigin::Recorded);
@@ -2331,6 +2333,7 @@ fn retry_does_not_authorize_overwriting_a_result_saved_during_recovery() -> Resu
     let folder = output.path();
     assert!(app.book.settings.select_folder(folder.to_owned(), day, day));
     app.dialog = None;
+    app.mode = export::Mode::Combined;
     let mut draft = make_sample()?;
     draft.title = format!("3-011-{day}-001");
     fs::write(

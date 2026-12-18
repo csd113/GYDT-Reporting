@@ -27,6 +27,8 @@ use theme::{
     background, band, bold, bold_font, focus_ring,
 };
 
+const INPUT_INSET: i8 = 12;
+
 const FORM_VIEWPORT: &str = "sample form viewport";
 
 pub(super) fn orbit() -> Result<egui::IconData> {
@@ -445,14 +447,18 @@ impl App {
                                     ScrollArea::horizontal()
                                         .id_salt("sample-tabs")
                                         .animated(false)
-                                        .auto_shrink([false, false])
+                                        // Hug short rows, leaving the menu outside the scroll area.
+                                        .auto_shrink([true, false])
                                         .show(ui, |ui| self.sample_tabs(ui))
                                         .inner
                                 },
                             )
                             .inner;
                         self.sample_menu(ui, &mut tabs);
-                        let gear = gear_button(ui).clicked();
+                        let gear = ui
+                            .with_layout(Layout::right_to_left(Align::Min), gear_button)
+                            .inner
+                            .clicked();
                         (tabs, gear)
                     },
                 )
@@ -851,7 +857,7 @@ fn export_format(ui: &mut Ui, width: f32, mode: &mut export::Mode) -> Response {
     let current = mode.label();
     combo(ui, "export-format", current, width, false, |ui| {
         ui.set_min_width(180.0);
-        for choice in [Mode::Combined, Mode::WordPress, Mode::Bccsu] {
+        for choice in [Mode::WordPress, Mode::Combined, Mode::Bccsu] {
             select(ui, mode, choice, choice.label());
         }
     })
@@ -1121,7 +1127,7 @@ fn left_column(
                 .layout_no_wrap(draft.title.clone(), font, DEEP_INDIGO)
                 .size()
                 .x;
-            let content_width = (width - 24.0).max(1.0);
+            let content_width = (width - 2.0 * f32::from(INPUT_INSET)).max(1.0);
             let font_size =
                 (39.0 * content_width / text_width.max(content_width)).clamp(28.0, 39.0);
             ui.add_sized(
@@ -1131,7 +1137,7 @@ fn left_column(
                     .font(bold_font(font_size))
                     .text_color(DEEP_INDIGO)
                     .background_color(ACCENT_SUBTLE)
-                    .margin(Margin::symmetric(11, 5))
+                    .margin(Margin::symmetric(INPUT_INSET, 4))
                     .align(egui::Align2::LEFT_CENTER)
                     .hint_text("Enter submission number"),
             )
@@ -1168,10 +1174,7 @@ fn left_column(
         scoped_error(ui, missing && parse_visit(&draft.visit).is_none(), |ui| {
             ui.add_sized(
                 [80.0, CONTROL_HEIGHT],
-                TextEdit::singleline(&mut draft.visit)
-                    .id_salt("visit")
-                    .margin(Margin::symmetric(10, 5))
-                    .align(egui::Align2::LEFT_CENTER),
+                single_line(&mut draft.visit).id_salt("visit"),
             )
             .labelled_by(label.id);
         });
@@ -1334,10 +1337,18 @@ fn right_column(
         &mut draft.site,
         profile,
     );
-    ui.horizontal_wrapped(|ui| {
-        ui.radio_value(&mut draft.intake.mail_in, false, "At location");
-        ui.radio_value(&mut draft.intake.mail_in, true, "Mail-in");
-    });
+    // The column clips at its boundary. Leave room for the radio and its focus ring.
+    Frame::new()
+        .inner_margin(Margin::symmetric(6, 0))
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 16.0;
+                for (mail_in, label) in [(false, "At location"), (true, "Mail-in")] {
+                    let choice = ui.radio_value(&mut draft.intake.mail_in, mail_in, label);
+                    focus_ring(ui, &choice, 5);
+                }
+            });
+        });
     purchase_city_field(ui, draft);
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 8.0;
@@ -1376,8 +1387,8 @@ fn right_column(
             TextEdit::multiline(&mut draft.notes)
                 .id_salt("notes")
                 .desired_rows(2)
-                .margin(Margin::symmetric(10, 6))
-                .hint_text(""),
+                .margin(Margin::symmetric(INPUT_INSET, 9))
+                .align(egui::Align2::LEFT_TOP),
         )
     });
     photo
@@ -1795,7 +1806,7 @@ fn substance_menu(
         .id_salt((search_id, "search-field"))
         .show(ui, |ui| {
             ui.add(
-                TextEdit::singleline(&mut search.query)
+                single_line(&mut search.query)
                     .id(search_id)
                     .hint_text("Search substances"),
             )
@@ -2005,6 +2016,12 @@ fn field(
     })
 }
 
+fn single_line(value: &mut String) -> TextEdit<'_> {
+    TextEdit::singleline(value)
+        .margin(Margin::symmetric(INPUT_INSET, 8))
+        .align(egui::Align2::LEFT_CENTER)
+}
+
 fn text(
     ui: &mut Ui,
     value: &mut String,
@@ -2016,11 +2033,7 @@ fn text(
     scoped_error(ui, error, |ui| {
         ui.add_sized(
             [ui.available_width(), height],
-            TextEdit::singleline(value)
-                .id_salt(id)
-                .margin(Margin::symmetric(10, 5))
-                .align(egui::Align2::LEFT_CENTER)
-                .hint_text(placeholder),
+            single_line(value).id_salt(id).hint_text(placeholder),
         )
     })
 }
@@ -2077,8 +2090,7 @@ fn purchase_city_field(ui: &mut Ui, draft: &mut Draft) {
                     let saved = ui.data_mut(|data| data.get_temp::<String>(id));
                     let first_frame = saved.is_none();
                     let mut query = saved.unwrap_or_default();
-                    let search =
-                        ui.add(TextEdit::singleline(&mut query).hint_text("Search cities"));
+                    let search = ui.add(single_line(&mut query).hint_text("Search cities"));
                     if first_frame {
                         search.request_focus();
                     }
@@ -2675,10 +2687,7 @@ fn settings_folder(ui: &mut Ui, title: &str, folder: Option<&Path>) -> bool {
             let path_width = (ui.available_width() - 148.0).clamp(110.0, 360.0);
             ui.add_sized(
                 [path_width, CONTROL_HEIGHT],
-                TextEdit::singleline(&mut path)
-                    .margin(Margin::symmetric(10, 5))
-                    .interactive(false)
-                    .align(egui::Align2::LEFT_CENTER),
+                single_line(&mut path).interactive(false),
             )
             .labelled_by(label.id)
             .on_hover_text(&path);
