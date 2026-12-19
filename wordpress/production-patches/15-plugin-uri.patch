@@ -1,0 +1,6 @@
+--- a/gydt-sample-results-importer.php
++++ b/gydt-sample-results-importer.php
+@@ -3,2 +3,3 @@
+  * Plugin Name: GYDT Sample Results Importer
++ * Plugin URI: https://github.com/csd113/GYDT-Reporting
+  * Description: Import format-1 sample ZIPs into editable Test Results drafts.
