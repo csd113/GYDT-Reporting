@@ -1127,7 +1127,7 @@ fn left_column(
                 .layout_no_wrap(draft.title.clone(), font, DEEP_INDIGO)
                 .size()
                 .x;
-            let content_width = (width - 2.0 * f32::from(INPUT_INSET)).max(1.0);
+            let content_width = f32::from(INPUT_INSET).mul_add(-2.0, width).max(1.0);
             let font_size =
                 (39.0 * content_width / text_width.max(content_width)).clamp(28.0, 39.0);
             ui.add_sized(
