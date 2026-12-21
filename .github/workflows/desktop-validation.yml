@@ -2,7 +2,7 @@ name: Desktop validation
 
 on:
   push:
-    branches: [main, 1.0.9-dev]
+    branches: [main, '[0-9]+.[0-9]+.[0-9]+-dev']
   pull_request:
     branches: [main]
 
