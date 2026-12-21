@@ -1,0 +1,39 @@
+{
+  "latest": "v1.1.0",
+  "releases": [
+    {
+      "tag_name": "v1.1.0",
+      "draft": false,
+      "prerelease": false,
+      "published_at": "2026-01-01T00:00:00Z",
+      "assets": [
+        {"name": "GYDT-Sample-Reporting-v1.1.0-macos-arm64.zip", "state": "uploaded"},
+        {"name": "GYDT-Sample-Reporting-v1.1.0-windows-x64.zip", "state": "uploaded"},
+        {
+          "name": "GYDT-Sample-Results-Importer-v1.1.0.zip",
+          "state": "uploaded",
+          "browser_download_url": "https://github.com/csd113/GYDT-Reporting/releases/download/v1.1.0/GYDT-Sample-Results-Importer-v1.1.0.zip",
+          "size": 12000,
+          "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {"name": "SHA256SUMS.txt", "state": "uploaded"}
+      ]
+    },
+    {
+      "tag_name": "v1.1.1",
+      "draft": false,
+      "prerelease": false,
+      "published_at": "2026-01-02T00:00:00Z",
+      "assets": [
+        {
+          "name": "GYDT-Sample-Results-Importer-v1.1.1.zip",
+          "state": "uploaded",
+          "browser_download_url": "https://github.com/csd113/GYDT-Reporting/releases/download/v1.1.1/GYDT-Sample-Results-Importer-v1.1.1.zip",
+          "size": 13000,
+          "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        {"name": "SHA256SUMS.txt", "state": "uploaded"}
+      ]
+    }
+  ]
+}

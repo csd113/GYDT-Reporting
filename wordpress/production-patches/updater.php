@@ -8,8 +8,8 @@ final class Updater
     private const PLUGIN = self::SLUG . '/' . self::SLUG . '.php';
     private const URI = 'https://github.com/csd113/GYDT-Reporting';
     private const URI_API = 'https://api.github.com/repos/csd113/GYDT-Reporting/releases';
-    private const API = self::URI_API . '/latest';
-    private const CACHE = 'gydt_importer_latest_release_v2';
+    private const RELEASE_LIMIT = 20;
+    private const CACHE = 'gydt_importer_stable_release_v3';
     // Must match the existing carried release in scripts/release_preflight.py.
     private const CARRIED_108 = 'sha256:929b0b3822814438b91a77fc501d55dff093a6e6a660b7326d7c12780828d61d';
     private const USER_AGENT = 'GYDT-Sample-Results-Importer';
@@ -75,61 +75,128 @@ final class Updater
         if ($cached !== false) {
             return null;
         }
-        $release = self::metadata(self::API);
-        if ($release && $release['tag'] !== $release['version'] && $release['tag'] !== '1.0.8') {
-            // A future desktop-only release must carry the identical published plugin.
-            $original = self::metadata(self::URI_API . '/tags/v' . $release['version']);
-            if (!$original || $original['tag'] !== $release['version'] || $original['version'] !== $release['version']
-                || $original['size'] !== $release['size'] || !hash_equals($original['digest'], $release['digest'])) {
-                $release = null;
-            }
-        }
+        $release = self::discover();
         set_site_transient(self::CACHE, $release ?? [], $release === null ? 15 * MINUTE_IN_SECONDS : 6 * HOUR_IN_SECONDS);
         return $release;
     }
 
-    private static function metadata(string $url): ?array
+    private static function discover(): ?array
+    {
+        $releases = self::metadata(self::URI_API . '?per_page=' . self::RELEASE_LIMIT);
+        if (!is_array($releases) || count($releases) > self::RELEASE_LIMIT) {
+            return null;
+        }
+        // GitHub Latest and the highest desktop tag can both miss a newer plugin.
+        $byTag = [];
+        $best = null;
+        foreach ($releases as $data) {
+            $tag = $data->tag_name ?? null;
+            if (!is_string($tag)) {
+                continue;
+            }
+            if (array_key_exists($tag, $byTag)) {
+                return null;
+            }
+            $candidate = self::parse($data);
+            $byTag[$tag] = $candidate;
+            if ($candidate === null) {
+                continue;
+            }
+            $comparison = $best === null ? 1 : version_compare($candidate['version'], $best['version']);
+            if ($comparison > 0 || ($comparison === 0 && version_compare($candidate['tag'], $best['tag'], '>'))) {
+                $best = $candidate;
+            }
+        }
+        if (!$best) {
+            return null;
+        }
+        // All copies of the selected version must agree. Prefer its own stable tag.
+        foreach ($byTag as $other) {
+            if (($other['version'] ?? null) === $best['version'] && !self::samePackage($other, $best)) {
+                return null;
+            }
+        }
+        $originalTag = 'v' . $best['version'];
+        if (array_key_exists($originalTag, $byTag)) {
+            $original = $byTag[$originalTag];
+            return ($original['version'] ?? null) === $best['version'] ? $original : null;
+        }
+        if ($best['tag'] === '1.0.8') {
+            return $best; // The original digest is pinned in validAsset().
+        }
+        // If the original is outside the listing, look up only the selected carry.
+        $original = self::parse(self::metadata(self::URI_API . '/tags/' . $originalTag));
+        return $original && $original['tag'] === $best['version'] && $original['version'] === $best['version']
+            && self::samePackage($original, $best) ? $best : null;
+    }
+
+    private static function samePackage(array $a, array $b): bool
+    {
+        return $a['size'] === $b['size'] && hash_equals($a['digest'], $b['digest']);
+    }
+
+    private static function metadata(string $url): mixed
     {
         $response = wp_safe_remote_get($url, [
             'timeout' => 5,
             'redirection' => 0,
             'user-agent' => self::USER_AGENT,
-            'limit_response_size' => self::MAX_METADATA,
+            'limit_response_size' => self::MAX_METADATA + 1,
             'headers' => ['Accept' => 'application/vnd.github+json'],
         ]);
-        return is_wp_error($response) || wp_remote_retrieve_response_code($response) !== 200
-            ? null : self::parse(wp_remote_retrieve_body($response));
-    }
-
-    private static function parse(string $body): ?array
-    {
-        $data = json_decode($body, true, 12);
-        $tag = $data['tag_name'] ?? null;
-        if (($data['draft'] ?? null) !== false || ($data['prerelease'] ?? null) !== false
-            || empty($data['published_at']) || !is_string($tag) || !str_starts_with($tag, 'v')
-            || !self::version($desktop = substr($tag, 1)) || !is_array($data['assets'] ?? null)) {
+        if (is_wp_error($response) || wp_remote_retrieve_response_code($response) !== 200) {
             return null;
         }
+        $body = wp_remote_retrieve_body($response);
+        return is_string($body) && strlen($body) <= self::MAX_METADATA ? json_decode($body, false, 12) : null;
+    }
+
+    private static function parse(mixed $data): ?array
+    {
+        $tag = $data->tag_name ?? null;
+        $assets = $data->assets ?? null;
+        $published = $data->published_at ?? null;
+        if (($data->draft ?? null) !== false || ($data->prerelease ?? null) !== false
+            || !is_string($published)
+            || !preg_match('/\A(\d{4})-(\d\d)-(\d\d)T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\dZ\z/D', $published, $date)
+            || !checkdate((int) $date[2], (int) $date[3], (int) $date[1])
+            || !is_string($tag) || !str_starts_with($tag, 'v') || !self::version($release = substr($tag, 1))
+            || !is_array($assets) || !in_array(count($assets), [2, 4], true)) {
+            return null;
+        }
+        $expected = ['SHA256SUMS.txt' => true];
+        $full = count($assets) === 4;
+        if ($full) {
+            $expected["GYDT-Sample-Reporting-$tag-macos-arm64.zip"] = true;
+            $expected["GYDT-Sample-Reporting-$tag-windows-x64.zip"] = true;
+        }
         $found = null;
-        foreach ($data['assets'] as $asset) {
-            $name = $asset['name'] ?? null;
-            if (!is_string($name) || !str_starts_with($name, 'GYDT-Sample-Results-Importer-v') || !str_ends_with($name, '.zip')) {
+        foreach ($assets as $asset) {
+            $name = $asset->name ?? null;
+            if (!is_string($name) || ($asset->state ?? null) !== 'uploaded') {
+                return null;
+            }
+            if (isset($expected[$name])) {
+                unset($expected[$name]);
                 continue;
+            }
+            if ($found !== null || !str_starts_with($name, 'GYDT-Sample-Results-Importer-v') || !str_ends_with($name, '.zip')) {
+                return null;
             }
             $version = substr($name, strlen('GYDT-Sample-Results-Importer-v'), -4);
             $item = [
-                'tag' => $desktop,
+                'tag' => $release,
                 'version' => $version,
-                'size' => $asset['size'] ?? null,
-                'digest' => $asset['digest'] ?? null,
+                'size' => $asset->size ?? null,
+                'digest' => $asset->digest ?? null,
             ];
-            if ($found !== null || ($asset['state'] ?? null) !== 'uploaded'
-                || ($asset['browser_download_url'] ?? null) !== self::url($desktop, $version) || !self::validAsset($item)) {
+            if ((!$full && $version !== $release) || !self::validAsset($item)
+                || ($asset->browser_download_url ?? null) !== self::url($release, $version)) {
                 return null;
             }
             $found = $item;
         }
-        return $found;
+        return $expected ? null : $found;
     }
 
     private static function validAsset(array $asset): bool
@@ -158,7 +225,7 @@ final class Updater
             return $reply;
         }
         $installed = get_file_data(__DIR__ . '/' . self::SLUG . '.php', ['Version' => 'Version']);
-        $release = self::newerThan($installed['Version']);
+        $release = self::newerThan($installed['Version'] ?? '');
         if ($reply !== false || !$upgrader instanceof \Plugin_Upgrader || $release === null
             || $package !== self::url($release['tag'], $release['version'])) {
             return self::unverified();
@@ -248,9 +315,18 @@ final class Updater
         }
         $item = $archive->extract(PCLZIP_OPT_BY_NAME, self::PLUGIN, PCLZIP_OPT_EXTRACT_AS_STRING);
         $header = $item[0]['content'] ?? null;
-        return is_string($header)
-            && preg_match('/^\s*\* Version: ([^\r\n]+)\r?$/m', substr($header, 0, 8192), $match) === 1
-            && $match[1] === $version;
+        if (!is_string($header)) {
+            return false;
+        }
+        $header = substr($header, 0, 8192);
+        $fields = ['Plugin Name' => 'GYDT Sample Results Importer', 'Version' => $version, 'Update URI' => self::URI];
+        foreach ($fields as $field => $value) {
+            if (preg_match_all('/^\s*\* ' . $field . ': ([^\r\n]+)\r?$/m', $header, $matches) !== 1
+                || $matches[1][0] !== $value) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static function unverified(): \WP_Error

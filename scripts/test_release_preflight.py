@@ -2,7 +2,10 @@
 """Release preflight tests. All generated binaries and metadata are synthetic."""
 
 import hashlib
+import io
+import json
 import plistlib
+import shutil
 import struct
 import tempfile
 import unittest
@@ -12,6 +15,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 import release_preflight as gate
+
+FIXTURES = json.loads((Path(__file__).resolve().parents[1] / "tests/release-inventories.json").read_text())
+FULL, IMPORTER_ONLY = FIXTURES["releases"]
 
 
 def pe(version=None):
@@ -48,7 +54,8 @@ class ReleaseTest(unittest.TestCase):
         self.package()
         self.sums()
 
-    def package(self, mac="1.0.5", win="1.0.5", wp="1.0.5", catalogue=None, profile=None, camera="bundled"):
+    def package(self, mac="1.0.5", win="1.0.5", wp="1.0.5", catalogue=None, profile=None, camera="bundled",
+                media=False, plugin_name="GYDT Sample Results Importer"):
         if profile is None:
             profile = (gate.PROFILE / "profile.json").read_bytes()
         def app_info(version):
@@ -76,17 +83,168 @@ class ReleaseTest(unittest.TestCase):
         with zipfile.ZipFile(self.home / self.wp, "w") as z:
             for f in gate.PLUGIN_FILES:
                 value = {
-                    gate.PLUGIN + ".php": f"<?php\n * Plugin Name: GYDT Sample Results Importer\n * Version: {wp}\n * Update URI: {gate.ROOT}\n",
+                    gate.PLUGIN + ".php": f"<?php\n * Plugin Name: {plugin_name}\n * Version: {wp}\n * Update URI: {gate.ROOT}\n",
                     "substances-catalog.xml": approved.read_bytes() if catalogue is None else catalogue,
                 }.get(f, "synthetic")
                 z.writestr(gate.PLUGIN + "/" + f, value)
+            if media:
+                z.writestr(gate.PLUGIN + "/media.php", "synthetic")
 
-    def sums(self):
+    def sums(self, archives=None):
         path = self.home / gate.MANIFEST
         path.write_text("".join(
-            f"{hashlib.sha256((self.home / n).read_bytes()).hexdigest()}  {n}\n" for n in (self.mac, self.win, self.wp)
+            f"{hashlib.sha256((self.home / n).read_bytes()).hexdigest()}  {n}\n"
+            for n in archives or (self.mac, self.win, self.wp)
         ))
         return path
+
+    def inventory(self, release, **changes):
+        self.home = Path(tempfile.mkdtemp(dir=self.temp.name))
+        tag = release["tag_name"]
+        self.mac, self.win, self.wp = gate.names(tag)
+        version = tag[1:]
+        self.package(**({"mac": version, "win": version, "wp": version, "media": True} | changes))
+        files = [a["name"] for a in release["assets"] if a["name"] != gate.MANIFEST]
+        for name in (self.mac, self.win):
+            if name not in files:
+                (self.home / name).unlink()
+        self.sums(files)
+        return tag
+
+    def metadata(self, release):
+        assets = []
+        for asset in release["assets"]:
+            data = (self.home / asset["name"]).read_bytes()
+            assets.append(asset | {"size": len(data), "digest": "sha256:" + hashlib.sha256(data).hexdigest()})
+        return release | {"assets": assets}
+
+    def test_importer_only_requires_explicit_selection_and_exact_files(self):
+        tag = self.inventory(IMPORTER_ONLY)
+        gate.check(self.home, tag, importer_only=True)
+        with self.assertRaises(gate.Hold):
+            gate.check(self.home, tag)
+        for extra in (self.mac, self.win, "demo.zip"):
+            (self.home / extra).write_bytes(b"extra")
+            with self.subTest(extra=extra), self.assertRaises(gate.Hold):
+                gate.check(self.home, tag, importer_only=True)
+            (self.home / extra).unlink()
+        (self.home / self.wp).rename(self.home / "GYDT-Sample-Results-Importer-v1.1.0.zip")
+        with self.assertRaises(gate.Hold):
+            gate.check(self.home, tag, importer_only=True)
+
+    def test_cli_reports_only_the_checked_archives(self):
+        for release, flags in ((FULL, []), (IMPORTER_ONLY, ["--importer-only"])):
+            tag = self.inventory(release)
+            cli = ["release_preflight.py", tag, "--directory", str(self.home), *flags]
+            with patch("sys.argv", cli), patch("sys.stdout", new_callable=io.StringIO) as out:
+                gate.main()
+            output = out.getvalue()
+            for name in (self.mac, self.win, self.wp, gate.MANIFEST):
+                self.assertEqual(name in output, (self.home / name).exists())
+
+    def test_importer_only_checks_plugin_even_with_matching_hash(self):
+        for change in ({"wp": "1.1.0"}, {"plugin_name": "Demo"}, {"media": False}, {"catalogue": b"demo"}):
+            tag = self.inventory(IMPORTER_ONLY, **change)
+            with self.subTest(change=change), self.assertRaises(gate.Hold):
+                gate.check(self.home, tag, importer_only=True)
+
+    def test_importer_only_requires_one_correct_manifest_row(self):
+        tag = self.inventory(IMPORTER_ONLY)
+        manifest = self.home / gate.MANIFEST
+        row = manifest.read_text()
+        for text in ("", row * 2, row.replace(self.wp, self.win), row + row.replace(self.wp, self.mac),
+                     row.replace("  ", " "), "0" * 64 + "  " + self.wp + "\n", row * 50):
+            manifest.write_text(text)
+            with self.subTest(text=text[:120]), self.assertRaises(gate.Hold):
+                gate.check(self.home, tag, importer_only=True)
+        manifest.unlink()
+        with self.assertRaises(gate.Hold):
+            gate.check(self.home, tag, importer_only=True)
+
+    def test_draft_checks_exact_inventory_and_downloaded_bytes(self):
+        def download(command, **kwargs):
+            self.assertEqual(command[:4], ["gh", "release", "download", tag])
+            self.assertCountEqual([command[i + 1] for i, arg in enumerate(command) if arg == "--pattern"],
+                                  [asset["name"] for asset in release["assets"]])
+            target = Path(command[command.index("--dir") + 1])
+            for path in self.home.iterdir():
+                shutil.copyfile(path, target / path.name)
+
+        for release, importer_only in ((FULL, False), (IMPORTER_ONLY, True)):
+            tag = self.inventory(release)
+            details = {"tagName": tag, "isDraft": True, "isPrerelease": False, "assets": self.metadata(release)["assets"]}
+            with patch.object(gate.subprocess, "check_output", return_value=json.dumps(details)), \
+                    patch.object(gate.subprocess, "run", side_effect=download) as fetch:
+                with self.assertRaises(gate.Hold):
+                    gate.check_draft(tag, importer_only=not importer_only)
+                fetch.assert_not_called()
+                gate.check_draft(tag, importer_only=importer_only)
+                (self.home / self.wp).write_bytes(b"tampered")
+                with self.assertRaisesRegex(gate.Hold, "SHA-256 mismatch"):
+                    gate.check_draft(tag, importer_only=importer_only)
+
+    def test_public_checks_exact_inventory_and_downloaded_bytes(self):
+        def response(url, timeout):
+            if url == f"{gate.RELEASES_API}/tags/{tag}":
+                return io.BytesIO(json.dumps(metadata).encode())
+            prefix = f"{gate.ROOT}/releases/download/{tag}/"
+            self.assertTrue(url.startswith(prefix))
+            return io.BytesIO((self.home / url.removeprefix(prefix)).read_bytes())
+
+        for release, importer_only in ((FULL, False), (IMPORTER_ONLY, True)):
+            tag = self.inventory(release)
+            metadata = self.metadata(release)
+            with patch.object(gate.urllib.request, "build_opener") as client:
+                fetch = client.return_value.open
+                fetch.side_effect = response
+                with self.assertRaises(gate.Hold):
+                    gate.check_published(tag, importer_only=not importer_only)
+                self.assertEqual(fetch.call_count, 1)
+                gate.check_published(tag, importer_only=importer_only)
+                for change in ({"digest": "sha256:" + "0" * 64}, {"size": metadata["assets"][0]["size"] + 1}):
+                    with patch.dict(metadata["assets"][0], change), self.assertRaisesRegex(gate.Hold, "disagrees"):
+                        gate.check_published(tag, importer_only=importer_only)
+                with patch.dict(metadata["assets"][0], size=1), self.assertRaisesRegex(gate.Hold, "size limit"):
+                    gate.check_published(tag, importer_only=importer_only)
+                (self.home / self.wp).write_bytes(b"tampered")
+                with self.assertRaisesRegex(gate.Hold, "SHA-256 mismatch"):
+                    gate.check_published(tag, importer_only=importer_only)
+
+    def test_invalid_remote_metadata_stops_before_download(self):
+        tag = self.inventory(IMPORTER_ONLY)
+        published = self.metadata(IMPORTER_ONLY)
+        assets = published["assets"]
+        draft = {"tagName": tag, "isDraft": True, "isPrerelease": False, "assets": assets}
+        bad_assets = [{"assets": value} for value in (
+            assets[:1], assets + [assets[0]], assets + [{"name": "other.zip"}],
+            [assets[0], assets[0]], [None, assets[1]], FULL["assets"], None,
+            [assets[0] | {"state": "new"}, assets[1]], [assets[0], assets[1] | {"size": 4097}],
+        )]
+        for change in bad_assets + [{"isDraft": False}, {"isPrerelease": True}, {"tagName": "v1.1.0"}]:
+            with self.subTest(draft=change), patch.object(gate.subprocess, "run") as fetch, \
+                    patch.object(gate.subprocess, "check_output", return_value=json.dumps(draft | change)):
+                with self.assertRaises(gate.Hold):
+                    gate.check_draft(tag, importer_only=True)
+                fetch.assert_not_called()
+        for change in bad_assets + [{"draft": True}, {"prerelease": True}, {"published_at": None},
+                                    {"published_at": "2026-02-30T00:00:00Z"}, {"tag_name": "v1.1.0"}]:
+            with self.subTest(published=change), patch.object(gate.urllib.request, "build_opener") as client:
+                fetch = client.return_value.open
+                fetch.return_value = io.BytesIO(json.dumps(published | change).encode())
+                with self.assertRaises(gate.Hold):
+                    gate.check_published(tag, importer_only=True)
+                self.assertEqual(fetch.call_count, 1)
+
+    def test_malformed_or_oversized_metadata_blocks_download(self):
+        tag = self.inventory(IMPORTER_ONLY)
+        oversized = json.dumps(self.metadata(IMPORTER_ONLY)).encode() + b" " * gate.MAX_METADATA
+        for payload in (b"{", b"[]", b"null", oversized):
+            with patch.object(gate.urllib.request, "build_opener") as client:
+                fetch = client.return_value.open
+                fetch.return_value = io.BytesIO(payload)
+                with self.assertRaises(gate.Hold):
+                    gate.check_published(tag, importer_only=True)
+                self.assertEqual(fetch.call_count, 1)
 
     def test_complete(self):
         gate.check(self.home, self.TAG)
@@ -139,6 +297,8 @@ class ReleaseTest(unittest.TestCase):
             gate.check(self.home, tag)
         with patch.dict(gate.CARRIED_IMPORTER, {tag: ("1.0.7", gate.sha(self.home / self.wp))}):
             gate.check(self.home, tag)
+            with self.assertRaisesRegex(gate.Hold, "requires a full release"):
+                gate.check(self.home, tag, importer_only=True)
         self.assertEqual(gate.names("v1.0.9")[2], "GYDT-Sample-Results-Importer-v1.0.9.zip")
 
     def test_duplicate_manifest_row(self):
@@ -181,7 +341,7 @@ class ReleaseTest(unittest.TestCase):
             gate.check_published_event(event)
             download.assert_called_once_with(self.TAG)
             download.reset_mock()
-            for overrides in ({"assets": assets[:-1]}, {"draft": True}, {"prerelease": True}):
+            for overrides in ({"assets": assets[:-1]}, {"draft": True}, {"prerelease": True}, IMPORTER_ONLY):
                 with self.assertRaises(gate.Hold):
                     gate.check_published_event(event | {"release": event["release"] | overrides})
             download.assert_not_called()

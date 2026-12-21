@@ -19,25 +19,43 @@ keeps the existing staff-only download available on those Results only.
 
 ## Upgrade the existing importer
 
-Leave the existing plugin active. On WordPress 6.2 or newer, use
-**Plugins → Add New Plugin → Upload Plugin**, select the verified production
-v1.1.1 ZIP, then choose **Replace current with uploaded**. Do not deactivate or
-delete the installed plugin first. The replacement uses the same plugin folder.
+**One-time manual upgrade for older installations.** The updaters shipped in
+v1.1.0 and v1.1.1 check GitHub Latest. They can miss a WordPress-only release
+while Latest points to the desktop app. The published
+[v1.1.1 importer](https://github.com/csd113/GYDT-Reporting/releases/tag/v1.1.1)
+fixes immediate publishing but still has the old updater. A site cannot use
+the new discovery logic until it receives a plugin that contains it.
+The development build still identifies as v1.1.1. Changed code must ship
+under a distinct, higher version before it can be offered as an upgrade.
 
-After installing v1.0.4 or newer, on WordPress 5.8 or newer, an administrator can use
-**Plugins → Installed Plugins → Update now** for later stable GYDT releases.
-The importer checks the public GYDT GitHub repository and accepts only the
-exact production ZIP and its verified release SHA-256. This does not enable
-automatic updates. Sites that block outbound GitHub access can keep using the
-verified manual ZIP replacement. An unavailable update service does not stop
-imports.
+1. Choose the intended stable release on the
+   [releases page](https://github.com/csd113/GYDT-Reporting/releases).
+   For the discovery fix, wait for a newer release that includes it. Download
+   its production importer ZIP and `SHA256SUMS.txt` from the same tag.
+2. Verify the exact ZIP filename and SHA-256 against its manifest entry.
+   For a WordPress-only release, run `shasum -a 256 -c SHA256SUMS.txt` in
+   the directory containing the two files. For a full release, run
+   `shasum -a 256 GYDT-Sample-Results-Importer-vX.Y.Z.zip` with the actual
+   filename and compare the matching row. Stop on any mismatch. Maintainers
+   should also run the [release preflight](../RELEASE.md).
+3. On WordPress 6.2 or newer, leave the plugin active. Use
+   **Plugins → Add New Plugin → Upload Plugin**, select the verified ZIP,
+   confirm the plugin name and higher version, then choose
+   **Replace current with uploaded**. Check the installed version afterwards.
+   Do not deactivate or delete the existing plugin first.
 
-Desktop v1.0.8 carries the byte-identical v1.0.7 importer. Check the plugin
-header separately from the desktop version. Older update code can miss that
-asset. The development updater pins that carry to the approved checksum and
-cross-checks later carries against the original stable release before offering
-the actual plugin version. An older installed updater cannot acquire this
-logic until an administrator installs a version containing it.
+Once the corrected updater is installed, an administrator can use
+**Plugins → Installed Plugins → Update now**. The updater checks up to 20
+recent public releases and selects the highest eligible stable **plugin**
+version, independent of desktop Latest. A successful lookup is cached for
+six hours and a failed lookup for 15 minutes. A carried plugin must match
+the original stable release in size and SHA-256, with at most one additional
+tag lookup. Desktop v1.0.8 carries the pinned v1.0.7 ZIP.
+
+The updater checks the exact download URL, size, SHA-256, plugin identity
+and version before handing the ZIP to WordPress. Conflicting evidence blocks
+the update. This does not enable automatic updates. If GitHub is unavailable
+or blocked, imports continue and the verified manual route remains available.
 
 ## Importer 1.1.0
 
