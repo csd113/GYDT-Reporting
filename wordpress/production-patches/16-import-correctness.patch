@@ -1,0 +1,415 @@
+diff --git a/acf-contract.php b/acf-contract.php
+index cbda1bf..7bc1263 100644
+--- a/acf-contract.php
++++ b/acf-contract.php
+@@ -5,4 +5,6 @@ namespace GYDT\SampleResults;
+ final class AcfContract
+ {
++    public const COLLECTION_FIELD = 'field_620d7e0b46eb8';
++    public const UNVERIFIED_COLLECTION = '_gydt_collection_unverified';
+     private const CONSUMPTION_FIELD = 'field_5fc6e408baa85';
+     private const EFFECTS_FIELD = 'field_620d7d1f0d72d';
+@@ -11,4 +13,6 @@ final class AcfContract
+     public static function register(): void
+     {
++        add_action('acf/render_field/key=' . self::COLLECTION_FIELD, [self::class, 'collectionNotice']);
++        add_action('acf/save_post', [self::class, 'confirmCollection'], 20);
+         add_filter('acf/update_value/key=' . self::EFFECTS_FIELD, [self::class, 'preserveHiddenEffects'], PHP_INT_MAX, 3);
+         add_action('admin_footer-post.php', [self::class, 'restoreArchivedTexture'], PHP_INT_MAX);
+@@ -72,4 +76,57 @@ final class AcfContract
+     }
+
++    // Format 1 carries a site, never a collection method. Prefer an existing
++    // neutral option, including the empty value only when the selector allows it.
++    public static function collectionValue(array $field): string
++    {
++        if (empty($field['required']) && !empty($field['allow_null'])) {
++            return '';
++        }
++        foreach ((array) ($field['choices'] ?? []) as $key => $label) {
++            if ((string) $key !== '' && is_string($label) && strcasecmp(trim($label), 'Unknown') === 0) {
++                return (string) $key;
++            }
++        }
++        // Keep a non-nullable editor usable. The caller validates this choice
++        // and records it as unverified, even on sites with no configured default.
++        $default = $field['default_value'] ?? '';
++        return is_string($default) && $default !== '' ? $default : 'walk-in';
++    }
++
++    public static function collectionNotice(array $field): void
++    {
++        $id = (int) acf_get_form_data('post_id');
++        if (!$id || get_post_type($id) !== 'results' || !current_user_can('edit_post', $id)
++            || !metadata_exists('post', $id, self::UNVERIFIED_COLLECTION)) {
++            return;
++        }
++        echo '<p class="description">Collection method unverified. The ZIP did not include it. Choose a method only if known.</p>';
++        $value = $field['value'] ?? '';
++        $label = is_string($value) ? ($field['choices'][$value] ?? null) : null;
++        if ($value !== '' && is_string($label) && strcasecmp(trim($label), 'Unknown') !== 0) {
++            echo '<label><input type="checkbox" name="gydt_confirm_collection" value="1"> Confirm the displayed collection method</label>';
++        }
++    }
++
++    public static function confirmCollection(mixed $postId): void
++    {
++        $value = $_POST['acf'][self::COLLECTION_FIELD] ?? null;
++        if (!is_int($postId) || !is_string($value) || $value === '' || !self::isClassicSave($postId)
++            || !metadata_exists('post', $postId, self::UNVERIFIED_COLLECTION)) {
++            return;
++        }
++        $value = wp_unslash($value);
++        $original = get_post_meta($postId, self::UNVERIFIED_COLLECTION, true);
++        $field = acf_get_field(self::COLLECTION_FIELD);
++        // An untouched select posts its default too. Only a saved change or
++        // explicit confirmation can turn that default into a staff answer.
++        if (($value !== $original || ($_POST['gydt_confirm_collection'] ?? null) === '1')
++            && get_post_meta($postId, 'sample_collection', true) === $value
++            && ($field['name'] ?? null) === 'sample_collection' && ($field['type'] ?? null) === 'select'
++            && self::supports('select', $field, $value)) {
++            delete_post_meta($postId, self::UNVERIFIED_COLLECTION, $original);
++        }
++    }
++
+     public static function verify(string $name, array $field, mixed $value): void
+     {
+@@ -116,4 +173,8 @@ final class AcfContract
+             return false;
+         }
++        if (($field['name'] ?? null) === 'sample_collection' && $type === 'select' && $value === ''
++            && $field['choices'] && !empty($field['allow_null']) && empty($field['required'])) {
++            return true;
++        }
+
+         // ACF select AJAX keeps selected top-level choices only. Radio choices are always flat.
+diff --git a/gydt-sample-results-importer.php b/gydt-sample-results-importer.php
+index ada12ae..8d7d36e 100644
+--- a/gydt-sample-results-importer.php
++++ b/gydt-sample-results-importer.php
+@@ -105,4 +105,6 @@ function handleUpload(): never
+     } catch (Busy $exception) {
+         $response = ['state' => 'busy', 'message' => $exception->getMessage()];
++    } catch (MediaReview $exception) {
++        $response = ['state' => 'cleanup', 'message' => $exception->getMessage()];
+     } catch (UnknownOutcome $exception) {
+         $response = ['state' => 'unknown', 'message' => $writing
+diff --git a/import-history.php b/import-history.php
+index c218d91..495c18a 100644
+--- a/import-history.php
++++ b/import-history.php
+@@ -47,10 +47,9 @@ final class ImportHistory
+     public static function receipt(?WP_Post $post): ?array
+     {
+-        $row = self::visibleResult($post);
+-        if ($row === null) {
++        if (!self::readable($post)) {
+             return null;
+         }
+         $day = self::markedDay($post->ID);
+-        return $row + [
++        return self::row($post) + [
+             'key' => wp_create_nonce(self::ACTION . ':' . $post->ID),
+             'history_day' => $day,
+@@ -99,11 +98,14 @@ final class ImportHistory
+     }
+
+-    private static function visibleResult(?WP_Post $post, bool $shared = false, bool $verifiedByQuery = false): ?array
++    private static function readable(?WP_Post $post, bool $verifiedByQuery = false): bool
++    {
++        return $post && $post->post_type === 'results'
++            && !in_array($post->post_status, ['auto-draft', 'inherit', 'trash', 'archive', 'archived'], true)
++            && current_user_can('read_post', $post->ID)
++            && ($verifiedByQuery || Import::verifiedCompletion($post->ID));
++    }
++
++    private static function row(WP_Post $post): array
+     {
+-        if (!$post || $post->post_type !== 'results'
+-            || in_array($post->post_status, ['auto-draft', 'inherit', 'trash', 'archive', 'archived'], true)
+-            || (!$shared && !current_user_can('read_post', $post->ID)) || (!$verifiedByQuery && !Import::verifiedCompletion($post->ID))) {
+-            return null;
+-        }
+         $label = match ($post->post_status) {
+             'draft' => 'Draft', 'publish' => 'Published', 'pending' => 'Pending review',
+@@ -111,5 +113,5 @@ final class ImportHistory
+             default => get_post_status_object($post->post_status)?->label ?? 'Other status',
+         };
+-        $review = $post->post_status === 'draft' && current_user_can('read_post', $post->ID) && current_user_can('edit_post', $post->ID)
++        $review = $post->post_status === 'draft' && current_user_can('edit_post', $post->ID)
+             ? get_edit_post_link($post, 'raw') : null;
+         return [
+@@ -150,6 +152,7 @@ final class ImportHistory
+         $rows = [];
+         foreach ($ids as $id) {
+-            if ($row = self::visibleResult(get_post((int) $id), false, true)) {
+-                $rows[] = $row;
++            $post = get_post((int) $id);
++            if (self::readable($post, true)) {
++                $rows[] = self::row($post);
+             }
+         }
+@@ -166,5 +169,7 @@ final class ImportHistory
+     }
+
+-    private static function page(string $day, array $hidden, int $before): array
++    // WordPress can decide read access per result. Scan today's completed imports
++    // in bounded batches, in display order, before counting or choosing a cursor.
++    private static function readableToday(string $day): \Generator
+     {
+         global $wpdb;
+@@ -178,16 +183,4 @@ final class ImportHistory
+         $eligible = "FROM $wpdb->postmeta i JOIN $wpdb->posts p ON p.ID=i.post_id
+             WHERE $marker AND p.post_type='results' AND $verified";
+-        // Freeze the count and clear high-water mark in the same read so
+-        // an import that finishes while this page renders isn't hidden unseen.
+-        $totals = $wpdb->get_row($wpdb->prepare(
+-            "SELECT MAX(p.ID) AS through, COUNT(DISTINCT CASE WHEN p.post_status IN ('draft','publish') THEN p.ID END) AS total $eligible",
+-            self::OWNER_DAY, ':' . $day
+-        ));
+-        if ($wpdb->last_error !== '' || !$totals) {
+-            throw new Rejection('Couldn’t load upload history. Use Refresh status to try again.');
+-        }
+-        $through = (int) $totals->through;
+-        $from = "$eligible AND p.ID > %d AND p.ID <= %d";
+-        $parameters = [self::OWNER_DAY, ':' . $day, $hidden['through'], $through];
+         // A canonical suffix is a positive decimal of unbounded length within the title.
+         // Length + binary comparison gives numeric ordering without integer overflow.
+@@ -199,46 +192,62 @@ final class ImportHistory
+                     THEN CASE WHEN $dayOfMonth <= DAY(LAST_DAY($yearMonth)) THEN $tail ELSE '' END
+                     ELSE '' END";
+-        $from .= " AND p.post_status NOT IN ('auto-draft','inherit','trash','archive','archived')";
+-        if ($before) {
+-            $anchor = $wpdb->get_row($wpdb->prepare(
+-                "SELECT p.post_title, ($sequence) AS seq $from AND p.ID=%d",
+-                ...[...$parameters, $before]
++        $anchor = null;
++        do {
++            $from = $eligible;
++            $parameters = [self::OWNER_DAY, ':' . $day];
++            if ($anchor) {
++                $from .= " AND (LENGTH($sequence), BINARY ($sequence), BINARY p.post_title, p.ID) < (%d, BINARY %s, BINARY %s, %d)";
++                array_push($parameters, $anchor->digits, $anchor->suffix, $anchor->sort_title, $anchor->ID);
++            }
++            $rows = $wpdb->get_results($wpdb->prepare(
++                "SELECT DISTINCT p.ID, BINARY p.post_title AS sort_title, BINARY ($sequence) AS suffix,
++                        LENGTH($sequence) AS digits $from
++                 ORDER BY digits DESC, suffix DESC, sort_title DESC, p.ID DESC LIMIT 100",
++                ...$parameters
+             ));
+             if ($wpdb->last_error !== '') {
+                 throw new Rejection('Couldn’t load upload history. Use Refresh status to try again.');
+             }
+-            if ($anchor && self::markedDay($before) === $day) {
+-                $from .= " AND (LENGTH($sequence), BINARY ($sequence), BINARY p.post_title, p.ID) < (%d, BINARY %s, BINARY %s, %d)";
+-                array_push($parameters, strlen($anchor->seq), $anchor->seq, $anchor->post_title, $before);
++            _prime_post_caches(array_column($rows, 'ID'), false, true);
++            foreach ($rows as $item) {
++                $id = (int) $item->ID;
++                $post = get_post($id);
++                if (self::markedDay($id) === $day && self::readable($post, true)) {
++                    yield $id => $post;
++                }
+             }
+-        }
+-        if ($hidden['ids']) {
+-            $from .= ' AND p.ID NOT IN (' . implode(',', array_fill(0, count($hidden['ids']), '%d')) . ')';
+-            array_push($parameters, ...$hidden['ids']);
+-        }
+-        $rows = $wpdb->get_results($wpdb->prepare(
+-            "SELECT DISTINCT p.ID, BINARY p.post_title AS sort_title, BINARY ($sequence) AS suffix,
+-                    LENGTH($sequence) AS digits $from
+-             ORDER BY digits DESC, suffix DESC, sort_title DESC, p.ID DESC LIMIT %d",
+-            ...[...$parameters, self::PAGE_SIZE + 1]
+-        ));
+-        if ($wpdb->last_error !== '') {
+-            throw new Rejection('Couldn’t load upload history. Use Refresh status to try again.');
+-        }
+-        $page = array_slice($rows, 0, self::PAGE_SIZE);
+-        // The page query already proves unique sample, fingerprint and completion.
+-        _prime_post_caches(array_column($page, 'ID'), false, true);
+-        $visible = [];
+-        foreach ($page as $item) {
+-            $id = (int) $item->ID;
+-            if (self::markedDay($id) === $day && ($row = self::visibleResult(get_post($id), true, true))) {
+-                $visible[] = $row;
++            $anchor = end($rows);
++        } while (count($rows) === 100);
++    }
++
++    private static function page(string $day, array $hidden, int $before): array
++    {
++        $page = [];
++        $total = $through = $cursor = 0;
++        $dismissed = array_fill_keys($hidden['ids'], true) + ($hidden['cleared'] ?? []);
++        foreach (self::readableToday($day) as $id => $post) {
++            ++$total;
++            if ($id <= $hidden['through'] || isset($dismissed[$id])) {
++                continue;
++            }
++            $through = max($through, $id);
++            // Ignore stale or inaccessible cursors and return the first page.
++            if ($id === $before) {
++                $cursor = $id;
++                $page = [];
++            } elseif (count($page) <= self::PAGE_SIZE) {
++                $page[] = $post;
+             }
+         }
++        $more = count($page) > self::PAGE_SIZE;
++        if ($more) {
++            array_pop($page);
++        }
+         return [
+-            'rows' => $visible,
+-            'total' => (int) $totals->total,
+-            'next_before' => count($rows) > self::PAGE_SIZE ? (int) end($page)->ID : 0,
+-            'clear' => $through && $visible ? ['id' => $through, 'key' => wp_create_nonce(self::clearAction($day, $through))] : null,
++            'rows' => array_map([self::class, 'row'], $page),
++            'total' => $total,
++            'before' => $cursor,
++            'next_before' => $more ? end($page)->ID : 0,
++            'clear' => $through ? ['id' => $through, 'key' => wp_create_nonce(self::clearAction($day, $through))] : null,
+         ];
+     }
+@@ -266,8 +275,6 @@ final class ImportHistory
+                     return false;
+                 }
+-                // Clear uses a verified snapshot. The result at its boundary may have since disappeared.
+-                if (!$clear && (self::markedDay($id) !== $day
+-                    || !self::visibleResult(get_post($id), true))) {
+-                    return true;
++                if (self::markedDay($id) !== $day || !self::readable(get_post($id))) {
++                    return false;
+                 }
+                 wp_cache_delete($operator, 'user_meta');
+@@ -275,7 +282,13 @@ final class ImportHistory
+                 $next = $state;
+                 if ($clear) {
+-                    $next['through'] = max($state['through'], $id);
+-                    $next['ids'] = array_values(array_filter($state['ids'], static fn (int $item): bool => $item > $next['through']));
+-                } elseif ($id > $state['through'] && !in_array($id, $state['ids'], true)) {
++                    // Keep old through markers, but never hide a result the operator
++                    // cannot read just because it has a lower ID than the snapshot.
++                    foreach (self::readableToday($day) as $item => $post) {
++                        if ($item <= $id) {
++                            $next['cleared'][$item] = true;
++                        }
++                    }
++                    $next['ids'] = array_values(array_filter($state['ids'], static fn (int $item): bool => !isset($next['cleared'][$item])));
++                } elseif ($id > $state['through'] && !isset($state['cleared'][$id]) && !in_array($id, $state['ids'], true)) {
+                     if (count($state['ids']) >= self::DISMISS_LIMIT) {
+                         throw new Rejection('Use Clear list to hide the rest of today’s uploads.');
+diff --git a/import.php b/import.php
+index f19c743..f95a3f3 100644
+--- a/import.php
++++ b/import.php
+@@ -19,5 +19,5 @@ final class Import
+         'visit' => 'field_6248ebdf171ec',
+         'site' => 'field_620d7e5757f08',
+-        'sample_collection' => 'field_620d7e0b46eb8',
++        'sample_collection' => AcfContract::COLLECTION_FIELD,
+         'province' => 'field_5fc6e408baaff',
+         'city' => 'field_5fc6e408baac4',
+@@ -237,5 +237,5 @@ final class Import
+         }
+         // Older exports omit City. Preserve their default without changing the testing site.
+-        $data += ['sample_collection' => 'walk-in', 'province' => 'BC', 'city' => 'Vancouver'];
++        $data += ['province' => 'BC', 'city' => 'Vancouver'];
+         if ($data['adverse_events'] === 'yes') {
+             $data['adverse_events_yes'] = isset($data['advertse_events_yes_other']) ? ['other'] : [];
+@@ -248,4 +248,5 @@ final class Import
+             }
+         }
++        $fields['sample_collection'] = AcfContract::collectionValue($active[AcfContract::COLLECTION_FIELD] ?? []);
+         foreach ($fields as $name => $value) {
+             $field = $active[self::ACF_FIELDS[$name]] ?? null;
+@@ -285,4 +286,5 @@ final class Import
+             self::ANALYSIS_DATE => $package->data['analysis_date'],
+             self::COLLECTION_DATE => $package->data['collection_date'],
++            AcfContract::UNVERIFIED_COLLECTION => $fields['sample_collection'],
+             '_gydt_exported_at' => $package->exportedAt->format(\DateTimeInterface::ATOM),
+             self::FINGERPRINT => $package->fingerprint,
+@@ -297,5 +299,4 @@ final class Import
+         // Never delete files on an uncertain commit, or if this transaction can no longer be proved.
+         $shutdown = static function () use ($origin, &$transactionStarted, &$savepoint, &$commitSent, &$inserted, $media): void {
+-            $media->cleanupTemps();
+             if (!$transactionStarted || $commitSent) {
+                 return;
+@@ -393,6 +394,6 @@ final class Import
+             }
+             if ($rolledBack && !$commitSent) {
+-                if (!$media->rollback() || !$media->cleanupTemps()) {
+-                    throw new Rejection('No draft was saved. Ask an administrator to check the Media Library upload before retrying.');
++                if (!$media->rollback()) {
++                    throw new MediaReview($package->id, true);
+                 }
+                 if ($failure instanceof Rejection || $failure instanceof Conflict) {
+@@ -405,5 +406,4 @@ final class Import
+         } finally {
+             remove_action('shutdown', $shutdown, PHP_INT_MIN);
+-            $media->cleanupTemps();
+         }
+         if (!SubmissionLock::inAutocommit() || !self::hasCompletion($postId, $package->fingerprint)) {
+diff --git a/queue.js b/queue.js
+index e53ec28..d77eef2 100644
+--- a/queue.js
++++ b/queue.js
+@@ -267,4 +267,5 @@
+         if (typeof data.day !== 'string' || !Array.isArray(data.rows) || !Array.isArray(data.queue)
+             || !Number.isInteger(data.total) || data.total < 0
++            || !Number.isInteger(data.before) || data.before < 0
+             || !Number.isInteger(data.next_before) || data.next_before < 0
+             || !Number.isInteger(data.seconds_to_midnight) || data.seconds_to_midnight < 1 || data.seconds_to_midnight > 90_000) {
+@@ -293,5 +294,5 @@
+             const data = await readHistory(body, controller.signal);
+             // Show one bounded page. Only an explicit Next page follows a cursor.
+-            historyBefore = data.day === day ? before : 0;
++            historyBefore = data.day === day ? data.before : 0;
+             nextBefore = data.next_before === historyBefore ? 0 : data.next_before;
+             const queue = new Map(data.queue.map(result => [result.id, result]));
+@@ -304,4 +305,6 @@
+                     removeCompleted(hide);
+                     historyMessage.textContent = operation === 'clear' ? 'Uploads hidden from your list.' : 'Upload hidden from your list.';
++                } else if (data.day === day) {
++                    historyMessage.textContent = 'The upload is no longer available. Your list has been refreshed.';
+                 } else {
+                     historyMessage.textContent = 'It’s a new day in Vancouver. You’re seeing today’s uploads.';
+@@ -390,5 +393,5 @@
+
+     function readResult(payload, importing) {
+-        const expected = [importing ? 'imported' : 'ready', 'duplicate', 'trash', 'conflict', 'failed', 'unknown', 'busy'];
++        const expected = [importing ? 'imported' : 'ready', 'duplicate', 'trash', 'conflict', 'failed', 'unknown', 'busy', 'cleanup'];
+         try {
+             const result = JSON.parse(payload);
+@@ -542,8 +545,9 @@
+         }[outcome.state] || 'The check did not finish.';
+         const detail = ready
+-            ? 'No completed import was found. Choose whether to submit this ZIP again.'
++            ? entry.cleanup ? 'Checks passed. Only import after an administrator has reviewed the retained files.'
++                : 'No completed import was found. Choose whether to submit this ZIP again.'
+             : reason + (current.checkOnly ? ' No import was attempted.'
+                 : entry.uncertain ? ' The earlier request may still save. Check this ZIP before submitting again.' : '');
+-        setStatus(entry, 'paused', busy ? 'WordPress busy' : 'Paused', detail);
++        setStatus(entry, 'paused', busy ? 'WordPress busy' : entry.cleanup ? 'Media review needed' : 'Paused', detail);
+         message.textContent = 'Batch paused on ZIP ' + (current.index + 1) + ' of ' + current.items.length
+             + '. Before reloading, note this ZIP and any files still marked Queued.';
+@@ -573,5 +577,5 @@
+         if (ready || current.checkOnly || !entry.uncertain) {
+             button('Skip ZIP', () => {
+-                setStatus(entry, 'canceled', 'Skipped', 'No further submission was attempted.');
++                setStatus(entry, 'canceled', 'Skipped', entry.cleanup || 'No further submission was attempted.');
+                 entry.file = null;
+                 current.index++;
+@@ -629,8 +633,9 @@
+             const checking = current.checkOnly || retrying;
+             const result = await send(entry, checking ? 'preview' : 'import');
++            if (result.state === 'cleanup') entry.cleanup = result.message;
+             const uncertain = ['disconnected', 'unconfirmed', 'unknown', 'timeout', 'canceled'].includes(result.state);
+             if (!checking && uncertain) entry.uncertain = true;
+-            if (uncertain || result.state === 'busy' || (!current.checkOnly && checking
+-                && (result.state === 'ready' || (entry.uncertain && result.state === 'failed')))) {
++            if (uncertain || result.state === 'busy' || result.state === 'cleanup' || (!current.checkOnly && checking
++                && (result.state === 'ready' || ((entry.uncertain || entry.cleanup) && result.state === 'failed')))) {
+                 showSample(entry, result.sample);
+                 pause(current, entry, result);

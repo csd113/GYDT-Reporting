@@ -22,6 +22,7 @@ for f in "$plugin/"*.php; do php -l "$f"; done
 node --check "$plugin/queue.js"
 if [ "$version" != 1.0.7 ]; then
     node "$test_dir/check-queue.js" "$plugin/queue.js"
+    php "$test_dir/check-import-correctness.php" "$plugin"
     php "$test_dir/check-updater.php" "$plugin"
 fi
 python3 -B "$test_dir/make-production-fixtures.py" "$stage" "$plugin/substances-catalog.xml" "$version"

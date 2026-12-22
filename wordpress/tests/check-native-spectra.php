@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use GYDT\SampleResults\Spectrum;
 use GYDT\SampleResults\MediaFiles;
+use GYDT\SampleResults\MediaReview;
 
 $allowed = true;
 
@@ -74,7 +75,8 @@ $stat = stat($dir);
 try {
     $owner->check('2026-11-23');
     throw new RuntimeException('Existing reservation accepted.');
-} catch (GYDT\SampleResults\Rejection) {
+} catch (MediaReview $warning) {
+    check([false, true], [str_contains($warning->getMessage(), $root), str_contains($warning->getMessage(), 'Reference GYDT-')]);
 }
 $file = "$dir/sample.jpg";
 $stream = fopen($file, 'x+b');
@@ -83,7 +85,21 @@ fclose($stream);
 check([true], [$owner->owns($file)]);
 $other = "$dir/sample-150x150.jpg";
 file_put_contents($other, 'not registered');
+$temp = $owner->temporary('sample.0');
+rename($temp, $temp . '.original');
+file_put_contents($temp, 'replacement');
+$log = "$root/cleanup.log";
+ini_set('error_log', $log);
 check([false, false, true], [$owner->rollback(), file_exists($file), file_exists($other)]);
+check(['replacement'], [file_get_contents($temp)]);
+$entry = file_get_contents($log);
+check([true, true, true], [
+    str_contains($entry, basename($dir)), str_contains($entry, 'photo, spectrum'),
+    str_contains($entry, 'reserved uploads and temporary files'),
+]);
+unlink($temp);
+unlink($temp . '.original');
+unlink($log);
 unlink($other);
 rmdir($dir);
 rmdir($root);

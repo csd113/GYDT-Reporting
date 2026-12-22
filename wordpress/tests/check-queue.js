@@ -12,7 +12,7 @@ async function fetch(url, {body}) {
     pages.push(cursor);
     return {ok: true, json: async () => ({
         day: '2026-11-23', rows: [], queue: [], total: 30,
-        next_before: cursor ? 0 : 26, seconds_to_midnight: 6000,
+        before: cursor, next_before: cursor ? 0 : 26, seconds_to_midnight: 6000,
     })};
 }
 let serial = 0;
@@ -100,9 +100,26 @@ async function test() {
     await step(() => click('Stop batch'));
     assert.equal(requests.length, 6);
     assert.equal(input.disabled, false);
+    start();
+    await step(() => requests.at(-1).answer('cleanup'));
+    assert(list.find('Media review needed'));
+    assert.equal(requests.length, 7);
+    await step(() => click('Check again'));
+    await step(() => requests.at(-1).answer('cleanup'));
+    assert(!list.find('Import this ZIP'));
+    await step(() => click('Check again'));
+    await step(() => requests.at(-1).answer('ready'));
+    assert.deepEqual(requests.slice(6).map(r => r.mode), ['import', 'preview', 'preview']);
+    await step(() => click('Import this ZIP'));
+    await step(() => requests.at(-1).answer('failed'));
+    assert.deepEqual(requests.slice(9).map(r => r.mode), ['import', 'import']);
+    await step(() => requests.at(-1).answer('imported'));
+    assert.equal(input.disabled, false);
+    console.log('Incomplete cleanup paused writes until a read-only check and explicit retry. Ordinary rejection advanced.');
     const press = id => document.querySelector('#gydt-history-' + id).dispatchEvent(new Event('click'));
     await step(() => press('refresh'));
     assert.deepEqual(pages, [0]);
+    assert.equal(document.querySelector('#gydt-history-total').textContent, '30 uploads today');
     await step(() => press('next'));
     assert.deepEqual(pages, [0, 26]);
     await step(() => press('first'));

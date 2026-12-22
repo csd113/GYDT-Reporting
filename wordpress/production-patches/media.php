@@ -2,6 +2,23 @@
 
 namespace GYDT\SampleResults;
 
+final class MediaReview extends \RuntimeException
+{
+    public function __construct(string $sampleId, bool $rolledBack)
+    {
+        $reason = $rolledBack
+            ? 'No draft was saved, but media cleanup was incomplete.'
+            : 'Reserved media already exists for this ZIP.';
+        parent::__construct($reason . ' Keep the ZIP. Ask an administrator to check reserved uploads and temporary files'
+            . ' before retrying. Reference ' . self::reference($sampleId) . '.');
+    }
+
+    public static function reference(string $sampleId): string
+    {
+        return 'GYDT-' . substr(hash('sha256', $sampleId), 0, 12);
+    }
+}
+
 // A result owns a fresh subdirectory in each applicable WordPress upload month.
 // Never adopt an existing directory, even on retry after an interrupted write.
 final class MediaFiles
@@ -9,6 +26,7 @@ final class MediaFiles
     private array $directories = [];
     private array $files = [];
     private array $temps = [];
+    private array $types = [];
 
     public function __construct(private readonly string $sampleId)
     {
@@ -41,7 +59,7 @@ final class MediaFiles
         }
         $directory = $uploads['path'] . '/gydt-' . $this->sampleId;
         if (file_exists($directory) || is_link($directory)) {
-            throw new Rejection('Reserved media already exists. Ask an administrator to reconcile the earlier import before retrying.');
+            throw new MediaReview($this->sampleId, false);
         }
         $parent = dirname($directory);
         while (!file_exists($parent) && dirname($parent) !== $parent) {
@@ -64,6 +82,8 @@ final class MediaFiles
             if (!@mkdir($path, 0755)) {
                 throw new Rejection('Cannot reserve a new media folder. Check storage or reconcile an earlier import.');
             }
+            // If identity cannot be established, report the reservation but never remove it.
+            $this->directories[$path] = [];
             $this->directories[$path] = self::identity($path, true);
         }
         if (!self::same($path, $this->directories[$path], true)) {
@@ -93,10 +113,13 @@ final class MediaFiles
 
     public function temporary(string $name): string
     {
-        $path = wp_tempnam($name);
+        $type = str_ends_with($name, '.0') ? 'spectrum' : 'photo';
+        $this->types[$type] = true;
+        $path = wp_tempnam(MediaReview::reference($this->sampleId) . '-' . $type);
         if (!$path) {
             throw new Rejection('WordPress could not create a temporary media file. Check disk space and permissions.');
         }
+        $this->temps[$path] = [];
         $this->temps[$path] = self::identity($path);
         return $path;
     }
@@ -210,6 +233,13 @@ final class MediaFiles
                 $ok = false; // Never glob or recursively remove unknown files.
             }
         }
-        return $ok;
+        // Also run on shutdown, when there may be no response for the operator.
+        $temps = $this->cleanupTemps();
+        if (!$ok || !$temps) {
+            error_log(sprintf('%s database rolled back, incomplete cleanup for gydt-%s (%s). Check %s.',
+                MediaReview::reference($this->sampleId), $this->sampleId, implode(', ', array_keys($this->types)) ?: 'reservation',
+                implode(' and ', array_filter([$ok ? '' : 'reserved uploads', $temps ? '' : 'temporary files']))));
+        }
+        return $ok && $temps;
     }
 }

@@ -88,9 +88,24 @@ both attachment records first. New media uses a separate folder per sample
 and a stable storage name when the WordPress sanitizer would change the ZIP
 name. Imported titles and the original ZIP remain unchanged.
 
-Today’s uploads use the Vancouver day at finalization. **Next page** loads
-up to 25 more rows. **Clear list** hides all pages for the current operator
-through the displayed snapshot. It does not delete Results or media.
+**Media review needed** pauses the batch. Keep the ZIP and give the reference
+to an administrator. After a rollback, files can remain on disk without a
+Media Library entry. Match the reference in the PHP error log to the
+`gydt-<sample ID>` upload folder and check the WordPress temporary directory
+for files beginning with the reference. Confirm ownership and reconcile the
+files before using **Check again**. A successful check cannot verify that
+temporary files were removed. Retrying an import always takes a separate click.
+
+Format-1 ZIPs omit the collection method. New drafts use an empty or Unknown
+choice where available. If the selector needs a default, it remains **unverified**
+until staff choose a different method or explicitly confirm it. Saving an
+untouched default leaves the `_gydt_collection_unverified` metadata in place.
+Existing Results and manual entries are unchanged.
+
+Today’s uploads use the Vancouver day at finalization. The count includes
+all completed Results you can read, even those you hide. **Next page** loads
+up to 25 more rows. **Clear list** hides readable uploads across all pages
+through the displayed snapshot for you only. It does not delete Results or media.
 
 ## Build and validate a candidate locally
 
