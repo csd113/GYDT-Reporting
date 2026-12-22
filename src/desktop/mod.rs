@@ -203,6 +203,7 @@ struct DiscardTab {
 enum Dialog {
     ExportFolder,
     Package(String, Option<PathBuf>),
+    LegacyRecovery(Box<bccsu::LegacyReview>),
     DiscardTab(DiscardTab),
     PhotoPrompt,
     ReplacePhoto(usize, PendingPhoto),
@@ -1025,7 +1026,12 @@ impl App {
         }
         if matches!(
             self.dialog,
-            Some(Dialog::Overwrite(..) | Dialog::ConfirmPrepared(..) | Dialog::Batch(..))
+            Some(
+                Dialog::Overwrite(..)
+                    | Dialog::ConfirmPrepared(..)
+                    | Dialog::Partial(..)
+                    | Dialog::Batch(..)
+            )
         ) {
             self.status = Some("Finish the open export dialog before dropping a file.".into());
             return;
@@ -1335,7 +1341,11 @@ impl App {
                 !same_file::is_same_file(folder, plan.folder()).unwrap_or(false)
             })
         {
-            self.ask_for_daily_folder(day);
+            if plan.completed.any() {
+                self.retry_blocked(job, plan, "The day or folder changed. Review the previous outputs before starting a new export.");
+            } else {
+                self.ask_for_daily_folder(day);
+            }
             return;
         }
         if let Err(error) = self.worker.write(ctx, job, plan, self.profile.clone(), day) {
@@ -1358,12 +1368,25 @@ impl App {
 
     fn handle_export(&mut self, ctx: &Context, event: Event) {
         match event {
-            Event::Packaged(Ok(path)) => self.notice(
-                "BCCSU package ready",
-                format!("Saved for manual upload at {}.", path.display()),
-            ),
-            Event::Packaged(Err(error)) => {
-                self.notice("Can't package BCCSU data", error.to_string());
+            Event::Packaged(Ok(path)) => {
+                self.rescan();
+                self.refill_titles();
+                self.notice(
+                    "BCCSU package ready",
+                    format!("Saved for manual upload at {}.", path.display()),
+                );
+            }
+            Event::Packaged(Err(error)) => match error.downcast::<bccsu::LegacyReview>() {
+                Ok(review) => self.dialog = Some(Dialog::LegacyRecovery(review)),
+                Err(error) => self.notice("Can't package BCCSU data", error.to_string()),
+            },
+            Event::Isolated(Ok(path)) => {
+                self.rescan();
+                self.refill_titles();
+                self.notice("Interrupted batch set aside", format!("The committed day is unchanged. Review the files in {} and re-enter any missing results before packaging.", path.display()));
+            }
+            Event::Isolated(Err(error)) => {
+                self.notice("Can't set aside this batch", error.to_string())
             }
             Event::Prepared(job, drafts, result) => {
                 self.retain_codes(&job, &drafts);
@@ -1392,7 +1415,7 @@ impl App {
                 plan.approved = snapshot;
                 self.show_overwrite_or_write(ctx, job, plan);
             }
-            Event::Written(job, plan, result) if plan.daily_result.is_some() => {
+            Event::Written(job, plan, result) if plan.daily.is_some() => {
                 self.finish_daily(job, plan, result);
             }
             Event::Written(_, plan, Err(error)) => {
@@ -1416,8 +1439,15 @@ impl App {
                 let warning = success.cleanup_warning.map(|warning| warning.to_string());
                 self.complete(&job, &plan, success.written, warning);
             }
+            Event::RetryBlocked(job, plan, message) => self.retry_blocked(job, plan, &message),
             Event::Blocked(message) => self.notice("Export stopped", message),
         }
+    }
+
+    fn retry_blocked(&mut self, job: Job, plan: Box<Plan>, reason: &str) {
+        let mut message = format!("{reason}\nPreviously saved files need review.");
+        plan.completed.describe(&mut message);
+        self.dialog = Some(Dialog::Partial(job, plan, message));
     }
 
     fn finish_daily(
@@ -1426,16 +1456,15 @@ impl App {
         mut plan: Box<Plan>,
         wordpress: std::result::Result<gydt_results_compiler::WriteSuccess, WriteError>,
     ) {
-        let Some(daily) = plan.daily_result.take() else {
-            return;
-        };
-        let mut files = Vec::new();
-        let mut warning = None;
         let wp_error = match wordpress {
             Ok(success) => {
-                files = success.written;
-                warning = success.cleanup_warning.map(|w| w.to_string());
-                plan.preparation_error.clone()
+                if plan.wordpress
+                    && plan.preparation_error.is_none()
+                    && plan.completed.wordpress.is_none()
+                {
+                    plan.retain_wordpress(success);
+                }
+                plan.preparation_error.as_deref().map(str::to_owned)
             }
             Err(error) => {
                 for draft in plan.published_drafts(export::written_before_error(&error)) {
@@ -1445,26 +1474,33 @@ impl App {
                 Some(export::write_error(&error))
             }
         };
-        let daily_error = match daily {
-            Ok(paths) => {
+        let daily_error = match plan.daily_result.take() {
+            Some(Ok(receipt)) => {
                 if let Some(batch) = &plan.daily {
                     for draft in plan.drafts() {
                         self.book.record_daily(draft, &batch.reference);
                     }
                     self.history_pending = true;
                 }
-                files.extend(paths);
+                plan.completed.daily = Some(receipt);
                 None
             }
-            Err(error) => Some(error.to_string()),
+            Some(Err(error)) => Some(error.to_string()),
+            None if plan.completed.daily.is_some() => None,
+            None => Some("No BCCSU receipt. Check the daily files.".into()),
         };
-        if wp_error.is_none() && daily_error.is_none() {
-            self.complete(&job, &plan, files, warning);
+        if plan.verification_error.is_none()
+            && plan.completed.daily.is_some()
+            && (!plan.wordpress || plan.completed.wordpress.is_some())
+        {
+            let warning = plan.completed.warning.take();
+            self.complete(&job, &plan, plan.completed.files(), warning);
             return;
         }
-        let wp_done = plan.wordpress && wp_error.is_none();
-        let csv_done = daily_error.is_none();
         let mut message = String::new();
+        if let Some(error) = &plan.verification_error {
+            let _ = writeln!(message, "Could not verify both destinations. {error}");
+        }
         if plan.wordpress {
             message.push_str(&wp_error.map_or_else(
                 || "WordPress files saved.\n".into(),
@@ -1475,10 +1511,8 @@ impl App {
             || "BCCSU CSV and spectra saved.".into(),
             |e| format!("BCCSU incomplete. {e}"),
         ));
-        if let Some(warning) = warning {
-            let _ = write!(message, "\n{warning}");
-        }
-        if wp_done || csv_done {
+        if plan.completed.any() {
+            plan.completed.describe(&mut message);
             for draft in plan.drafts() {
                 self.book.add_history(draft);
             }
@@ -1493,22 +1527,15 @@ impl App {
                 "\nLocal export history still needs to be saved. {error}"
             );
         }
-        if wp_done {
-            plan.wordpress = false;
-        } else if csv_done {
-            plan.daily = None;
-            if plan.preparation_error.is_some() {
-                message.push_str(
-                    "\nCorrect the issue and re-export. Unchanged BCCSU rows will be kept.",
-                );
-                self.notice("Export incomplete", message);
-                return;
-            }
+        if plan.preparation_error.is_some() {
+            message
+                .push_str("\nCorrect the issue and re-export. Unchanged BCCSU rows will be kept.");
+            self.notice("Export incomplete", message);
+        } else if plan.completed.any() {
+            self.dialog = Some(Dialog::Partial(job, plan, message));
         } else {
             self.notice("Export incomplete", message);
-            return;
         }
-        self.dialog = Some(Dialog::Partial(job, plan, message));
     }
 
     fn complete(&mut self, job: &Job, plan: &Plan, files: Vec<PathBuf>, warning: Option<String>) {

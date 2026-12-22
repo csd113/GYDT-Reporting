@@ -63,7 +63,7 @@ impl Click {
         })
     }
 
-    fn local(&self) -> String {
+    pub(super) fn local(&self) -> String {
         self.instant
             .to_zoned_datetime(self.zone.clone())
             .strftime("%Y-%m-%dT%H:%M:%S%:z")
@@ -108,7 +108,9 @@ pub(super) struct Plan {
     pub(super) preparation_error: Option<String>,
     pub(super) daily: Option<bccsu::Batch>,
     pub(super) review: Vec<String>,
-    pub(super) daily_result: Option<Result<Vec<PathBuf>>>,
+    pub(super) daily_result: Option<Result<bccsu::Receipt>>,
+    pub(super) completed: Receipts,
+    pub(super) verification_error: Option<String>,
     pub(super) approved: ConflictSnapshot,
     output: PreparedExport,
     retained: Vec<(PathBuf, String)>,
@@ -118,18 +120,51 @@ pub(super) struct Plan {
     pub(super) review_spectra: bool,
 }
 
+#[derive(Default)]
+pub(super) struct Receipts {
+    pub(super) wordpress: Option<Vec<PathBuf>>,
+    pub(super) daily: Option<bccsu::Receipt>,
+    pub(super) warning: Option<String>,
+}
+
+impl Receipts {
+    pub(super) const fn any(&self) -> bool {
+        self.wordpress.is_some() || self.daily.is_some()
+    }
+
+    pub(super) fn files(&self) -> Vec<PathBuf> {
+        self.wordpress
+            .iter()
+            .flatten()
+            .chain(self.daily.iter().flat_map(|daily| &daily.paths))
+            .cloned()
+            .collect()
+    }
+
+    pub(super) fn describe(&self, message: &mut String) {
+        for file in self.files() {
+            let _ = write!(message, "\n{}", file.display());
+        }
+        if let Some(warning) = &self.warning {
+            let _ = write!(message, "\n{warning}");
+        }
+    }
+}
+
 pub(super) struct Prepared {
     pub(super) plan: Box<Plan>,
 }
 
 pub(super) enum Event {
     Packaged(Result<PathBuf>),
+    Isolated(Result<PathBuf>),
     Prepared(Job, Vec<Draft>, Result<Prepared>),
     Written(
         Job,
         Box<Plan>,
         std::result::Result<WriteSuccess, WriteError>,
     ),
+    RetryBlocked(Job, Box<Plan>, String),
     Blocked(String),
 }
 
@@ -209,49 +244,136 @@ impl Worker {
         })
     }
 
+    pub(super) fn isolate(
+        &mut self,
+        ctx: &egui::Context,
+        review: bccsu::LegacyReview,
+    ) -> Result<()> {
+        self.run(ctx, move || Event::Isolated(review.isolate()))
+    }
+
     pub(super) fn write(
         &mut self,
         ctx: &egui::Context,
         job: Job,
-        mut plan: Box<Plan>,
+        plan: Box<Plan>,
         profile: Arc<Profile>,
         reporting_day: Date,
     ) -> Result<()> {
-        self.run(ctx, move || {
-            if !plan.approved.directory_unchanged() || plan.click.day != reporting_day {
-                return Event::Blocked("The export day or folder changed. Start Export again.".into());
-            }
-            if !plan.review.is_empty() {
-                return Event::Blocked("Review the selected results before exporting.".into());
-            }
-            if let Err(error) = check_existing(&plan, &profile) {
-                return Event::Blocked(error.to_string());
-            }
-            let written = plan.write_checked(|| {
-                if super::analysis_day().map_err(io::Error::other)? != reporting_day {
-                    return Err(io::Error::other(
-                        "The Vancouver reporting day changed. Choose today's export folder, then try Export again.",
-                    ));
-                }
-                Ok(())
-            });
-            if !matches!(&written, Err(WriteError::Conflicts(_)))
-                && let Some(samples) = &plan.daily
-            {
-                plan.daily_result = Some(if plan.approved.directory_unchanged() {
-                    super::bccsu::publish(
-                        plan.folder(), reporting_day, &plan.click.local(), samples,
-                    )
-                } else {
-                    Err("The export folder changed. Review the destination.".into())
-                });
-            }
-            Event::Written(job, plan, written)
-        })
+        self.run(ctx, move || plan.execute(job, &profile, reporting_day))
     }
 }
 
 impl Plan {
+    fn execute(mut self: Box<Self>, job: Job, profile: &Profile, today: Date) -> Event {
+        match self.publish(profile, today) {
+            Ok(written) => Event::Written(job, self, written),
+            Err(error) if self.completed.any() => Event::RetryBlocked(job, self, error.to_string()),
+            Err(error) => Event::Blocked(error.to_string()),
+        }
+    }
+
+    fn publish(
+        &mut self,
+        profile: &Profile,
+        today: Date,
+    ) -> Result<std::result::Result<WriteSuccess, WriteError>> {
+        if !self.approved.directory_unchanged() || self.click.day != today {
+            return Err("The export day or folder changed. Start Export again.".into());
+        }
+        if !self.review.is_empty() {
+            return Err("Review the selected results before exporting.".into());
+        }
+        self.verification_error = None;
+        check_existing(self, profile)?;
+        // Hold the writer lock across both destinations. Only an independent
+        // staging failure can allow a partial write, never a known conflict.
+        let guard = if let Some(batch) = &self.daily {
+            if self.completed.daily.is_none() && batch.blocked_new_day(self.folder()) {
+                self.daily_result = Some(Err(
+                    "A file blocks bccsu-export-data. Move it aside and retry.".into(),
+                ));
+                None
+            } else {
+                Some(batch.lock(self.folder(), today, self.completed.daily.as_ref())?)
+            }
+        } else {
+            None
+        };
+        if self.completed.wordpress.is_some() {
+            self.verify_wordpress()?;
+        }
+        let written = self.write_checked(|| {
+            if super::analysis_day().map_err(io::Error::other)? != today {
+                return Err(io::Error::other(
+                    "The Vancouver reporting day changed. Choose today's export folder and retry.",
+                ));
+            }
+            Ok(())
+        });
+        if matches!(written, Err(WriteError::Conflicts(_))) {
+            return Ok(written);
+        }
+        if let (Some(current), Some(batch)) = (guard, &self.daily) {
+            if let Some(saved) = &self.completed.daily {
+                // Keep the new WordPress receipt even if the previously
+                // saved side changed while installing the new files.
+                self.verification_error = current.verify(saved).err().map(|e| e.to_string());
+            } else {
+                self.daily_result = Some(if self.approved.directory_unchanged() {
+                    current.publish(today, &self.click.local(), batch)
+                } else {
+                    Err("The export folder changed. Review the destination.".into())
+                });
+                if self.completed.wordpress.is_some() {
+                    self.verification_error = self.verify_wordpress().err().map(|e| e.to_string());
+                }
+            }
+        }
+        Ok(written)
+    }
+
+    pub(super) fn retain_wordpress(&mut self, success: WriteSuccess) {
+        let folder = self.approved.directory();
+        self.output.skip_published(|name, bytes| {
+            self.retained.push((folder.join(name), digest(bytes)));
+            true
+        });
+        self.completed.wordpress = Some(success.written);
+        self.completed.warning = success.cleanup_warning.map(|warning| warning.to_string());
+    }
+
+    fn check_retained(&self) -> io::Result<()> {
+        for (path, hash) in &self.retained {
+            let bytes =
+                archive::read_file(path, 5 * 1024 * 1024, "previous export").map_err(|error| {
+                    io::Error::other(format!(
+                        "Check previously saved {}. {error}",
+                        path.display()
+                    ))
+                })?;
+            if digest(&bytes) != *hash {
+                return Err(io::Error::other(format!(
+                    "A completed output changed. Review {} and start Export again.",
+                    path.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn verify_wordpress(&self) -> Result<()> {
+        self.app_data
+            .as_deref()
+            .map_or_else(
+                || self.output.inspect_folder(self.folder()),
+                |data| self.output.inspect_with_local_staging(self.folder(), data),
+            )
+            .map_err(|error| write_error(&error))?;
+        self.check_retained()?;
+        Ok(())
+    }
+
     pub(super) fn drafts(&self) -> &[Draft] {
         &self.drafts
     }
@@ -282,7 +404,8 @@ impl Plan {
         &self,
         before_publish: impl FnOnce() -> io::Result<()>,
     ) -> std::result::Result<WriteSuccess, WriteError> {
-        if !self.wordpress || self.preparation_error.is_some() {
+        if !self.wordpress || self.preparation_error.is_some() || self.completed.wordpress.is_some()
+        {
             return Ok(WriteSuccess {
                 written: Vec::new(),
                 cleanup_warning: None,
@@ -290,27 +413,14 @@ impl Plan {
         }
         let check = || {
             before_publish()?;
-            for (path, hash) in &self.retained {
-                let bytes = archive::read_file(path, 5 * 1024 * 1024, "previous export")
+            if self.daily.is_none() {
+                bccsu::inspect(self.folder())
+                    .and_then(|ledger| ledger.check_titles(self.drafts()))
                     .map_err(io::Error::other)?;
-                if digest(&bytes) != *hash {
-                    return Err(io::Error::other(
-                        "A completed output changed. Review it and start Export again.",
-                    ));
-                }
             }
-            Ok(())
+            self.check_retained()
         };
-        let mut success = if self.output.filenames().len() == 0 {
-            check().map_err(|error| WriteError::Prepare {
-                path: self.folder().to_owned(),
-                error,
-            })?;
-            Ok(WriteSuccess {
-                written: Vec::new(),
-                cleanup_warning: None,
-            })
-        } else if let Some(app_data) = &self.app_data {
+        let mut success = if let Some(app_data) = &self.app_data {
             self.output.write_with_local_staging_checked(
                 self.folder(),
                 Some(&self.approved),
@@ -495,7 +605,11 @@ pub(super) fn prepare_at(
     let folder = destination.folder.as_path();
     let app_data = destination.app_data.as_deref();
     let mut samples = export_samples(drafts)?;
-    let ledger = bccsu::inspect(folder)?;
+    let ledger = if selection.mode == Mode::WordPress {
+        bccsu::inspect(folder)?
+    } else {
+        bccsu::inspect_for_write(folder)?
+    };
     ledger.check_titles(drafts)?;
     let reference = (selection.mode != Mode::WordPress)
         .then(|| ledger.destination(folder, destination.click.day, drafts, history))
@@ -548,12 +662,15 @@ pub(super) fn prepare_at(
         } else {
             Vec::new()
         };
-        let approved = app_data
-            .map_or_else(
-                || output.inspect_folder(folder),
-                |data| output.inspect_with_local_staging(folder, data),
-            )
-            .map_err(|e| write_error(&e))?;
+        let inspection = app_data.map_or_else(
+            || output.inspect_folder(folder),
+            |data| output.inspect_with_local_staging(folder, data),
+        );
+        let approved = match inspection {
+            Ok(approved) => approved,
+            Err(_) if rows.is_some() => PreparedExport::empty().inspect_folder(folder)?,
+            Err(error) => return Err(write_error(&error).into()),
+        };
         Ok((output, approved, summary, retained))
     });
     let (output, approved, (attachments, review_spectra), retained) = match prepared {
@@ -586,6 +703,8 @@ pub(super) fn prepare_at(
         preparation_error,
         daily,
         daily_result: None,
+        completed: Receipts::default(),
+        verification_error: None,
         attachments,
         review_spectra,
         approved,
@@ -641,8 +760,7 @@ fn attachment_summary(drafts: &[Draft], output: &PreparedExport) -> (Vec<String>
 
 fn check_existing(plan: &Plan, profile: &Profile) -> Result<Vec<uuid::Uuid>> {
     let mut same_sample = Vec::new();
-    bccsu::inspect(plan.folder())?.check_titles(plan.drafts())?;
-    if !plan.wordpress {
+    if !plan.wordpress || plan.completed.wordpress.is_some() {
         return Ok(same_sample);
     }
     for filename in plan.approved.filenames().filter(|name| {

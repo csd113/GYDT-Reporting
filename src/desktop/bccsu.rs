@@ -1,6 +1,10 @@
 //! A day is committed by the atomic replacement of testresults.csv. The
 //! sibling journal binds that exact byte stream to ordered UUIDs, local click
 //! timestamps and OPUS hashes. Nothing from the journal goes in the ZIP.
+mod recovery;
+
+pub(super) use recovery::LegacyReview;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
@@ -116,12 +120,27 @@ struct Entry {
     click: String,
 }
 
-#[derive(Default, Deserialize, Serialize)]
+impl Entry {
+    fn valid_for(&self, day: Date, zone: &TimeZone) -> bool {
+        self.id.get_version() == Some(uuid::Version::Random)
+            && self.id.get_variant() == uuid::Variant::RFC4122
+            && self.sha256.len() == 64
+            && self.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+            && self
+                .click
+                .parse::<Timestamp>()
+                .is_ok_and(|instant| instant.to_zoned_datetime(zone.clone()).date() == day)
+    }
+}
+
+#[derive(Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Index {
     day: String,
     csv_hash: String,
     entries: Vec<Entry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resume: Option<recovery::Resume>,
 }
 
 fn check_rows(day: Date, rows: &[StringRecord], entries: &[Entry]) -> Result<()> {
@@ -135,7 +154,6 @@ fn check_rows(day: Date, rows: &[StringRecord], entries: &[Entry]) -> Result<()>
     let mut ids = BTreeSet::new();
     for (i, (row, entry)) in rows.iter().zip(entries).enumerate() {
         let title = row.get(1).ok_or("Missing TITLE.")?;
-        let instant: Timestamp = entry.click.parse()?;
         let local = entry
             .click
             .get(..19)
@@ -148,10 +166,7 @@ fn check_rows(day: Date, rows: &[StringRecord], entries: &[Entry]) -> Result<()>
             )
             .into());
         }
-        if entry.id.get_version() != Some(uuid::Version::Random)
-            || entry.id.get_variant() != uuid::Variant::RFC4122
-            || entry.sha256.len() != 64
-            || !entry.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+        if !entry.valid_for(day, &zone)
             || row.len() != 60
             || row.get(0) != Some("")
             || title.is_empty()
@@ -161,7 +176,6 @@ fn check_rows(day: Date, rows: &[StringRecord], entries: &[Entry]) -> Result<()>
             || row.get(59) != Some(entry.name.as_str())
             || row.get(2).and_then(parse_visit).is_none()
             || row.get(3) != Some(local.as_str())
-            || instant.to_zoned_datetime(zone.clone()).date() != day
             || !matches!(row.get(4), Some("GYDT" | "WEST"))
             || !matches!(row.get(8), Some("True" | "False"))
             || [17, 19, 21]
@@ -305,6 +319,11 @@ impl Ledger {
     fn read(data: &Path, state: &Path) -> Result<Self> {
         let csv = data.join(CSV);
         let index = read_index(&state.join(INDEX))?;
+        if index.as_ref().is_some_and(|index| index.resume.is_some()) {
+            return Err(
+                "The committed index contains an unfinished BCCSU write. Review the folder.".into(),
+            );
+        }
         if !exists(&csv)? {
             if index.is_some() {
                 return Err(
@@ -417,6 +436,21 @@ fn same_number(title: &str, other: &str) -> bool {
     false
 }
 
+pub(super) fn inspect_for_write(folder: &Path) -> Result<Ledger> {
+    let state = folder.join(STATE);
+    if state.try_exists()? {
+        directory(&state, false)?;
+        if let Some(pending) = read_index(&state.join(PENDING))? {
+            let current = Staging::open(folder, pending.day.parse()?, false)?;
+            return Ok(Ledger {
+                index: current.index,
+                rows: current.rows,
+            });
+        }
+    }
+    inspect(folder)
+}
+
 /// A read-only scan, also used before snapshotting OPUS for a WordPress-only
 /// export. Never create a journal, take a creating lock or promote pending data.
 pub(super) fn inspect(folder: &Path) -> Result<Ledger> {
@@ -443,67 +477,51 @@ pub(super) fn inspect(folder: &Path) -> Result<Ledger> {
         }
         Err(e) => return Err(e.into()),
     }
-    Ledger::read(&data, &state)
+    let ledger = Ledger::read(&data, &state)?;
+    if ledger.rows.is_empty() && !filenames(&data)?.is_empty() {
+        return Err(
+            "Untracked BCCSU files. Restore the matching CSV and identity index before exporting."
+                .into(),
+        );
+    }
+    Ok(ledger)
 }
 
-struct Staging {
+fn filenames(folder: &Path) -> Result<BTreeSet<String>> {
+    directory(folder, false)?;
+    let mut files = BTreeSet::new();
+    for item in fs::read_dir(folder)? {
+        let item = item?;
+        let name = item
+            .file_name()
+            .into_string()
+            .map_err(|_| "Unexpected non-UTF8 filename in BCCSU data.")?;
+        if !exists(&item.path())? || !files.insert(name) {
+            return Err(
+                "Duplicate or changing file in BCCSU data. Review the staging folder.".into(),
+            );
+        }
+    }
+    Ok(files)
+}
+
+pub(super) struct Staging {
     data: PathBuf,
     state: PathBuf,
     day: Date,
     _lock: File,
     rows: Vec<StringRecord>,
     index: Index,
-    pending: Option<Index>,
 }
 
 impl Staging {
-    fn commit(
-        &self,
-        entries: Vec<Entry>,
-        additions: BTreeMap<PathBuf, NamedTempFile>,
-        csv: &Path,
-        has_csv: bool,
-        started: Date,
-    ) -> Result<()> {
-        let day = self.day;
-        check_rows(day, &self.rows, &entries)?;
-        let bytes = encode(&self.rows)?;
-        self.check_csv()?;
-        let index = Index {
-            day: day.to_string(),
-            csv_hash: digest(&bytes),
-            entries,
-        };
-        if index.csv_hash == self.index.csv_hash && self.pending.is_none() {
-            return Ok(());
-        }
-        let staged = temporary(&self.state, &bytes)?;
-        let pending = temporary(&self.state, &serde_json::to_vec(&index)?)?;
-        require_day(started)?;
-        pending.persist(self.state.join(PENDING))?;
-        sync(&self.state)?;
-        for (target, file) in additions {
-            require_day(started)?;
-            file.persist_noclobber(target)?;
-        }
-        sync(&self.data)?;
-        self.check_files(&index.entries, has_csv)?;
-        for entry in &index.entries {
-            self.spectrum(entry)?;
-        }
-        self.check_csv()?;
-        require_day(started)?;
-        if has_csv {
-            staged.persist(csv)?;
-        } else {
-            staged.persist_noclobber(csv)?;
-        }
-        sync(&self.data)?;
-        self.promote()?;
-        Ok(())
+    fn open(folder: &Path, day: Date, create: bool) -> Result<Self> {
+        let mut guard = Self::acquire(folder, day, create)?;
+        guard.load()?;
+        Ok(guard)
     }
 
-    fn open(folder: &Path, day: Date, create: bool) -> Result<Self> {
+    fn acquire(folder: &Path, day: Date, create: bool) -> Result<Self> {
         directory(folder, false)?;
         let state = folder.join(STATE);
         let data = folder.join(DATA);
@@ -519,7 +537,7 @@ impl Staging {
         lock.try_lock()
             .map_err(|e| format!("Cannot lock this day. Close other exports and retry. {e}"))?;
         directory(&data, create)?;
-        let mut result = Self {
+        Ok(Self {
             data,
             state,
             day,
@@ -529,47 +547,7 @@ impl Staging {
                 day: day.to_string(),
                 ..Index::default()
             },
-            pending: None,
-        };
-        result.load()?;
-        Ok(result)
-    }
-
-    fn load(&mut self) -> Result<()> {
-        self.pending = read_index(&self.state.join(PENDING))?;
-        if let Some(pending) = &self.pending {
-            if pending.day != self.day.to_string() {
-                return Err(format!("Choose the interrupted BCCSU day {}.", pending.day).into());
-            }
-            let csv = self.data.join(CSV);
-            if exists(&csv)? {
-                let bytes = staged_file(&csv, MAX_TABLE)?;
-                if pending.csv_hash == digest(&bytes) {
-                    check_rows(self.day, &parse(&bytes)?, &pending.entries)?;
-                    self.promote()?;
-                    self.pending = None;
-                }
-            }
-        }
-        let ledger = Ledger::read(&self.data, &self.state)?;
-        if !ledger.rows.is_empty() && ledger.index.day != self.day.to_string() {
-            return Err(format!(
-                "Wrong BCCSU day. Choose the export folder for {}.",
-                self.day
-            )
-            .into());
-        }
-        self.index = ledger.index;
-        self.rows = ledger.rows;
-        Ok(())
-    }
-
-    fn promote(&self) -> Result<()> {
-        let index = self.state.join(INDEX);
-        exists(&index)?;
-        fs::rename(self.state.join(PENDING), index)?;
-        sync(&self.state)?;
-        Ok(())
+        })
     }
 
     fn check_csv(&self) -> Result<()> {
@@ -588,21 +566,7 @@ impl Staging {
     }
 
     fn files(&self) -> Result<BTreeSet<String>> {
-        directory(&self.data, false)?;
-        let mut files = BTreeSet::new();
-        for item in fs::read_dir(&self.data)? {
-            let item = item?;
-            let name = item
-                .file_name()
-                .into_string()
-                .map_err(|_| "Unexpected non-UTF8 filename in BCCSU data.")?;
-            if !exists(&item.path())? || !files.insert(name) {
-                return Err(
-                    "Duplicate or changing file in BCCSU data. Review the staging folder.".into(),
-                );
-            }
-        }
-        Ok(files)
+        filenames(&self.data)
     }
 
     fn spectrum(&self, entry: &Entry) -> Result<Vec<u8>> {
@@ -685,6 +649,7 @@ impl Batch {
                 .as_mut()
                 .map(|original| std::mem::replace(original, sample.row.clone().into()));
             if let Some((entry, old)) = ledger.lookup(sample.id) {
+                check_spectrum(entry, sample)?;
                 let row = correction(&sample.row, old, baseline.as_deref());
                 let changes = differences(old, &row);
                 review.push(format!(
@@ -742,9 +707,8 @@ fn differences(old: &StringRecord, next: &StringRecord) -> String {
     let changes = columns
         .iter()
         .zip(old.iter().zip(next))
-        .filter_map(|(column, (before, after))| {
-            (before != after).then(|| format!("{column}  {before} → {after}"))
-        })
+        .filter(|(_, (before, after))| before != after)
+        .map(|(column, (before, after))| format!("{column}  {before} → {after}"))
         .collect::<Vec<_>>();
     if changes.is_empty() {
         "No changes to the daily row.".into()
@@ -759,10 +723,18 @@ fn same_result(row: &StringRecord, other: &StringRecord) -> bool {
         .all(|(column, value)| column == 3 || Some(value) == other.get(column))
 }
 
+fn check_spectrum(entry: &Entry, sample: &DailySample) -> Result<()> {
+    let (name, bytes) = sample.spectrum();
+    if entry.name != name || entry.sha256 != digest(bytes) {
+        return Err(format!("This sample already owns {}. Restore the original title and spectrum or select the correct OPUS source before correcting {name}.", entry.name).into());
+    }
+    Ok(())
+}
+
 impl Staging {
     fn check_batch(&self, batch: &Batch) -> Result<()> {
         for sample in &batch.samples {
-            let (name, bytes) = sample.spectrum();
+            let (name, _) = sample.spectrum();
             let prior = batch.prior.get(&sample.id);
             if let Some((entry, row)) = self
                 .index
@@ -771,20 +743,19 @@ impl Staging {
                 .zip(&self.rows)
                 .find(|(entry, _)| entry.id == sample.id)
             {
-                if entry.name != name || entry.sha256 != digest(bytes) {
-                    return Err(format!("{} already belongs to this sample. Restore the original title and spectrum or select the correct OPUS source before correcting it.", entry.name).into());
-                }
+                check_spectrum(entry, sample)?;
                 if same_result(row, &sample.row)
                     || prior.is_some_and(|(saved, old)| saved == entry && old == row)
                 {
                     continue;
                 }
             } else if prior.is_none() {
+                let title = sample.row.get(1).ok_or("Missing TITLE.")?;
                 if self
-                    .index
-                    .entries
+                    .rows
                     .iter()
-                    .any(|other| other.name.eq_ignore_ascii_case(name))
+                    .filter_map(|row| row.get(1))
+                    .any(|other| same_number(title, other))
                 {
                     return Err(format!("{name} belongs to a different submission. Check the sample number and OPUS source.").into());
                 }
@@ -799,85 +770,102 @@ impl Staging {
     }
 }
 
-pub(super) fn publish(
-    folder: &Path,
-    started: Date,
-    click: &str,
-    batch: &Batch,
-) -> Result<Vec<PathBuf>> {
-    require_day(started)?;
-    batch.check_folder(folder)?;
-    let mut current = Staging::open(folder, batch.reference.date()?, true)?;
-    current.check_batch(batch)?;
-    let mut entries = current.index.entries.clone();
-    let mut files = current.files()?;
-    let has_csv = !current.rows.is_empty();
-    if has_csv && !files.remove(CSV) {
-        return Err("Restore the exact testresults.csv filename.".into());
-    }
-    for entry in &entries {
-        if !files.remove(&entry.name) {
-            return Err(
-                format!("Restore the exact staged {} before exporting.", entry.name).into(),
-            );
-        }
-        current.spectrum(entry)?;
+/// Only selected rows are compared on retry. A later unrelated append
+/// changes the day hash but leaves these UUIDs, visits and spectra intact.
+#[derive(Eq, PartialEq)]
+pub(super) struct Receipt {
+    pub(super) paths: Vec<PathBuf>,
+    rows: Vec<(Entry, StringRecord)>,
+}
+
+impl Batch {
+    #[cfg(test)]
+    pub(super) fn stage_only(&self, day: Date, click: &str) -> Result<PathBuf> {
+        let mut guard = self.lock(&self.reference.folder, day, None)?;
+        let next = guard.stage(self, click, day)?.ok_or("No pending changes")?;
+        Ok(next
+            .resume
+            .ok_or("Missing recovery data")?
+            .folder(&guard.state))
     }
 
-    let csv = current.data.join(CSV);
-    let mut written = vec![csv.clone()];
-    let mut additions = BTreeMap::new();
-    for sample in &batch.samples {
-        let (name, bytes) = sample.spectrum();
-        let target = current.data.join(name);
-        written.push(target.clone());
-        if let Some(i) = entries.iter().position(|other| other.id == sample.id) {
-            let old = current.rows.get_mut(i).ok_or("Missing CSV record.")?;
-            if !same_result(old, &sample.row) {
-                old.clone_from(&sample.row);
-            }
-            continue;
+    pub(super) fn lock(
+        &self,
+        folder: &Path,
+        started: Date,
+        saved: Option<&Receipt>,
+    ) -> Result<Staging> {
+        require_day(started)?;
+        self.check_folder(folder)?;
+        let current = Staging::open(folder, self.reference.date()?, saved.is_none())?;
+        current.check_files(&current.index.entries, !current.rows.is_empty())?;
+        for entry in &current.index.entries {
+            current.spectrum(entry)?;
         }
-        let entry = Entry {
-            id: sample.id,
-            name: name.to_owned(),
-            sha256: digest(bytes),
-            click: click.into(),
-        };
-        if files.remove(name) {
-            if !current.pending.as_ref().is_some_and(|index| {
-                index.entries.iter().any(|other| {
-                    other.id == entry.id && other.name == name && other.sha256 == entry.sha256
-                })
-            }) {
-                return Err(
-                    format!("Untracked spectrum {name}. Review it before exporting.").into(),
-                );
-            }
-            current.spectrum(&entry)?;
-        } else if exists(&target)? {
-            return Err(format!("Filename collision for {name}. Check case.").into());
+        if let Some(saved) = saved {
+            current.verify(saved)?;
         } else {
-            additions.insert(target, temporary(&current.state, bytes)?);
+            current.check_batch(self)?;
         }
-        entries.push(entry);
-        current.rows.push(sample.row.clone());
+        Ok(current)
     }
-    if let Some(name) = files.first() {
-        return Err(format!(
-            "Unexpected {name} in BCCSU staging. Retry the interrupted batch or review the folder."
-        )
-        .into());
+
+    /// A regular file occupying the staging directory cannot contain a
+    /// previous day. The independent WordPress write can still succeed.
+    pub(super) fn blocked_new_day(&self, folder: &Path) -> bool {
+        self.prior.is_empty()
+            && folder
+                .join(DATA)
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file() && ordinary(&m))
+            && matches!(folder.join(STATE).symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound)
     }
-    current.commit(entries, additions, &csv, has_csv, started)?;
-    Ok(written)
+}
+
+impl Staging {
+    pub(super) fn verify(&self, saved: &Receipt) -> Result<()> {
+        self.check_csv()?;
+        for (entry, row) in &saved.rows {
+            if !self
+                .index
+                .entries
+                .iter()
+                .zip(&self.rows)
+                .any(|(current, cells)| current == entry && cells == row)
+            {
+                return Err(format!("The previously saved BCCSU result for {} changed or is missing. Review the day before retrying.", entry.name).into());
+            }
+            self.spectrum(entry)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn publish(mut self, started: Date, click: &str, batch: &Batch) -> Result<Receipt> {
+        require_day(started)?;
+        self.check_batch(batch)?;
+        let next = self.stage(batch, click, started)?;
+        let index = next.as_ref().unwrap_or(&self.index);
+        let mut paths = vec![self.data.join(CSV)];
+        let mut rows = Vec::with_capacity(batch.samples.len());
+        for sample in &batch.samples {
+            let (entry, row) = index
+                .entries
+                .iter()
+                .zip(&self.rows)
+                .find(|(entry, _)| entry.id == sample.id)
+                .ok_or("Missing accepted BCCSU sample.")?;
+            paths.push(self.data.join(&entry.name));
+            rows.push((entry.clone(), row.clone()));
+        }
+        if let Some(index) = next {
+            self.finish(index, Some(started))?;
+        }
+        Ok(Receipt { paths, rows })
+    }
 }
 
 pub(super) fn package(folder: &Path, day: Date) -> Result<PathBuf> {
     let current = Staging::open(folder, day, false)?;
-    if current.pending.is_some() {
-        return Err("An export was interrupted. Retry that selection before packaging.".into());
-    }
     if current.rows.is_empty() {
         return Err("No staged results. Export a sample with BCCSU enabled first.".into());
     }

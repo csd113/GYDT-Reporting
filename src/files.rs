@@ -221,7 +221,11 @@ impl PreparedExport {
                 ),
             ));
         }
-        let names: Vec<_> = self.filenames().map(str::to_owned).collect();
+        // Retained matches still need recovery inspection, but are never
+        // overwrite candidates. Only fingerprint files awaiting installation.
+        let mut names: Vec<_> = self.filenames().map(str::to_owned).collect();
+        let installing = names.len();
+        names.extend_from_slice(&self.retained_names);
         // Old work folders are observed only and never moved or removed.
         let mut originals = retained_originals(&directory, &names)
             .map_err(|error| preparation(&directory, error))?;
@@ -233,6 +237,7 @@ impl PreparedExport {
         if !originals.is_empty() {
             return Err(RecoveryRequired { originals }.into());
         }
+        names.truncate(installing);
         let mut existing = BTreeMap::new();
         for name in &names {
             let path = directory.join(name);
@@ -308,6 +313,13 @@ impl PreparedExport {
             return Err(WriteError::Conflicts(current));
         }
 
+        if self.outputs.is_empty() {
+            before_publish().map_err(|error| preparation(&current.directory, error))?;
+            return Ok(WriteSuccess {
+                written: Vec::new(),
+                cleanup_warning: None,
+            });
+        }
         let mut stage = Staging::new_in(&current, stage_home.unwrap_or(&current.directory))?;
         let result = self.publish(folder, &mut stage, stage_home, before_publish);
         stage.finish(result)
@@ -926,6 +938,7 @@ mod tests {
 
     fn plan() -> PreparedExport {
         PreparedExport {
+            retained_names: Vec::new(),
             outputs: vec![std::sync::Arc::new(Artifact {
                 name: OUTPUT.into(),
                 bytes: b"new export".to_vec(),

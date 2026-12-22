@@ -65,6 +65,7 @@ pub struct Artifact {
 /// A validated, immutable selection of output files.
 pub struct PreparedExport {
     pub(crate) outputs: Vec<Arc<Artifact>>,
+    pub(crate) retained_names: Vec<String>,
     pub(crate) history: Vec<ExportHistoryEntry>,
     pub(crate) opus_source: Option<Arc<same_file::Handle>>,
 }
@@ -75,6 +76,7 @@ impl PreparedExport {
     pub const fn empty() -> Self {
         Self {
             outputs: Vec::new(),
+            retained_names: Vec::new(),
             history: Vec::new(),
             opus_source: None,
         }
@@ -83,8 +85,14 @@ impl PreparedExport {
     /// Exclude already published artifacts from a retry. The caller must keep
     /// their fingerprints and recheck them at publication.
     pub fn skip_published(&mut self, mut published: impl FnMut(&str, &[u8]) -> bool) {
-        self.outputs
-            .retain(|artifact| !published(&artifact.name, &artifact.bytes));
+        self.outputs.retain(|artifact| {
+            if published(&artifact.name, &artifact.bytes) {
+                self.retained_names.push(artifact.name.clone());
+                false
+            } else {
+                true
+            }
+        });
     }
 
     /// The exact filenames to show before writing or approving replacements.
@@ -546,6 +554,7 @@ impl<'a> ReportingBatch<'a> {
         }
         Ok(PreparedExport {
             outputs,
+            retained_names: Vec::new(),
             history,
             opus_source,
         })

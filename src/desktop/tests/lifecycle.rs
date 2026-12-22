@@ -1,4 +1,6 @@
 //! One isolated workstation, instrument and day folder for the desktop workflow.
+mod recovery;
+
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -43,6 +45,7 @@ impl Desktop {
         let source = root.path().join("instrument");
         fs::create_dir(&folder)?;
         fs::create_dir(&source)?;
+        let folder = folder.canonicalize()?;
         let day = analysis_day()?;
         let ctx = Context::default();
         let mut app = workstation(&ctx, &root.path().join("profile"))?;

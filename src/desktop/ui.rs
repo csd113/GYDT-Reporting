@@ -2841,6 +2841,11 @@ impl App {
 
     fn confirm_export(&mut self, ctx: &Context, dialog: Dialog) {
         match dialog {
+            Dialog::LegacyRecovery(review) => {
+                if let Err(error) = self.worker.isolate(ctx, *review) {
+                    self.notice("Can't start recovery", error.to_string());
+                }
+            }
             Dialog::MissingSpectrum(mut selection) => {
                 selection.mode = export::Mode::WordPress;
                 self.resume_export(ctx, selection);
@@ -2863,11 +2868,13 @@ impl App {
     fn handle_modal_action(&mut self, ctx: &Context, dialog: Dialog, action: ModalAction) {
         match action {
             ModalAction::Keep => self.dialog = Some(dialog),
-            ModalAction::Dismiss => {
-                if let Dialog::DiscardTab(request) = dialog {
-                    self.keep_editing(ctx, &request);
+            ModalAction::Dismiss => match dialog {
+                Dialog::DiscardTab(request) => self.keep_editing(ctx, &request),
+                Dialog::Overwrite(job, plan) if plan.completed.any() => {
+                    self.retry_blocked(job, plan, "Overwrite cancelled.");
                 }
-            }
+                _ => {}
+            },
             ModalAction::DiscardTab => {
                 if let Dialog::DiscardTab(request) = dialog {
                     self.discard_tab(ctx, request.token);
@@ -2968,6 +2975,17 @@ impl App {
     fn dialog_contents(&self, ui: &mut Ui, dialog: &mut Dialog) -> ModalAction {
         match dialog {
             Dialog::DiscardTab(request) => self.discard_tab_contents(ui, request),
+            Dialog::LegacyRecovery(review) => {
+                modal_title(ui, "Set aside the interrupted batch?");
+                ui.label(format!("{} · {}", review.day, review.folder.display()));
+                ui.label("This older export did not save a pending CSV. Keep the committed day and move only the unfinished journal and verified new spectra to a separate review folder. Re-enter missing results before packaging.");
+                ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                    for sample in &review.samples {
+                        ui.label(sample);
+                    }
+                });
+                dialog_buttons(ui, "Cancel", "Set aside", ModalAction::ConfirmExport)
+            }
             Dialog::Package(date, folder) => package_dialog(ui, date, folder.as_deref()),
             Dialog::ExportFolder => {
                 modal_title(ui, "Choose today’s export folder");
@@ -3029,11 +3047,15 @@ impl App {
                 ScrollArea::vertical().max_height(230.0).show(ui, |ui| {
                     ui.label(message.as_str());
                 });
-                ui.label(if plan.wordpress {
-                    "Retry WordPress only"
-                } else {
-                    "Retry BCCSU only"
-                });
+                ui.label(
+                    if plan.completed.daily.is_some() && plan.completed.wordpress.is_some() {
+                        "Verify both destinations again"
+                    } else if plan.completed.daily.is_some() {
+                        "Verify BCCSU and retry WordPress"
+                    } else {
+                        "Verify WordPress and retry BCCSU"
+                    },
+                );
                 dialog_buttons(ui, "Close", "Retry", ModalAction::ConfirmExport)
             }
             Dialog::Overwrite(_, plan) => review_export(ui, plan),
@@ -3190,6 +3212,7 @@ const fn dialog_key(dialog: &Dialog) -> &'static str {
     match dialog {
         Dialog::ExportFolder => "missing export folder",
         Dialog::Package(..) => "package BCCSU day",
+        Dialog::LegacyRecovery(_) => "review old interrupted batch",
         Dialog::DiscardTab(_) => "discard sample warning",
         Dialog::PhotoPrompt => "photo reminder",
         Dialog::ReplacePhoto(..) => "replace photo",

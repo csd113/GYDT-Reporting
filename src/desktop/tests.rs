@@ -2293,7 +2293,7 @@ fn retry_does_not_authorize_overwriting_a_result_saved_during_recovery() -> Resu
     let Some(Dialog::Partial(job, plan, _)) = app.dialog.take() else {
         return Err("Expected WordPress to finish and BCCSU to stop".into());
     };
-    assert!(!plan.wordpress);
+    assert!(plan.completed.wordpress.is_some());
     fs::rename(&data, folder.join("moved"))?;
 
     // Another operator saves a different result before the first operator retries.
