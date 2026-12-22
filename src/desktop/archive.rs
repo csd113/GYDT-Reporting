@@ -80,6 +80,19 @@ pub(super) fn reopen(path: &Path, profile: &Profile) -> Result<Draft> {
         })
         .transpose()?;
     let mut draft = payload.draft(id, profile, photo)?;
+    // The timestamp is only needed to project the form. The daily visit
+    // always comes from its own journal or the first BCCSU export click.
+    let report = gydt_results_compiler::Reporting::new(
+        draft.intake,
+        manifest.exported_at.parse()?,
+        TimeZone::UTC,
+    );
+    draft.archive_answers = Some(
+        draft
+            .export_fields()?
+            .reporting_preview(profile, &report)?
+            .into(),
+    );
     if let Some((name, bytes)) = members.into_iter().find(|(name, _)| name.ends_with(".0")) {
         draft.spectrum = Some(super::model::ArchivedSpectrum {
             name,
@@ -520,6 +533,8 @@ impl Payload {
         }
         Ok(Draft {
             intake: gydt_results_compiler::Intake::default(),
+            archive_answers: None,
+            unknown_lab: false,
             id,
             title: self.submission_number,
             suggested_title: None,

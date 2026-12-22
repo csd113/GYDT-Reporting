@@ -167,6 +167,12 @@ pub(super) struct ArchivedSpectrum {
 pub(super) struct Draft {
     #[serde(default)]
     pub(super) intake: gydt_results_compiler::Intake,
+    // In-memory projection of the opened form, independent of the current daily row.
+    #[serde(skip)]
+    pub(super) archive_answers: Option<Arc<csv::StringRecord>>,
+    // The daily CSV records "Yes" but deliberately leaves the lab blank.
+    #[serde(skip)]
+    pub(super) unknown_lab: bool,
     pub(super) id: Uuid,
     pub(super) title: String,
     pub(super) suggested_title: Option<String>,
@@ -208,6 +214,8 @@ impl Draft {
     pub(super) fn fresh(site: Site, day: Date) -> Result<Self> {
         Ok(Self {
             intake: gydt_results_compiler::Intake::default(),
+            archive_answers: None,
+            unknown_lab: false,
             id: gydt_results_compiler::new_sample_id()?,
             title: String::new(),
             suggested_title: None,
@@ -247,6 +255,10 @@ impl Draft {
         } else {
             &self.title
         }
+    }
+
+    pub(super) fn saved_for_confirmatory(&self) -> bool {
+        self.unknown_lab || self.intake.confirmatory_lab != gydt_results_compiler::Lab::None
     }
 
     pub(super) fn has_entry_data(&self) -> bool {

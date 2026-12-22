@@ -208,8 +208,7 @@ enum Dialog {
     #[cfg(target_os = "windows")]
     Webcam(Box<webcam::Preview>),
     Batch(Vec<bool>, bool),
-    Repeat(Selection, Vec<String>),
-    ConfirmPrepared(Job, Box<Plan>, Vec<String>),
+    ConfirmPrepared(Job, Box<Plan>),
     Overwrite(Job, Box<Plan>),
     Partial(Job, Box<Plan>, String),
     Notice(&'static str, String),
@@ -486,8 +485,9 @@ impl App {
                 continue;
             };
             if tab.draft.exported
-                || !tab.draft.title.is_empty()
-                || tab.draft.suggested_title.as_deref() != Some("")
+                || tab.draft.suggested_title.as_deref() != Some(&tab.draft.title)
+                || (!tab.draft.title.is_empty()
+                    && (tab.revision != 0 || tab.draft.has_entry_data()))
             {
                 continue;
             }
@@ -830,12 +830,52 @@ impl App {
 
     fn open_zip(&mut self, ctx: &Context, path: &Path) {
         match archive::reopen(path, &self.profile) {
-            Ok(draft) => {
+            Ok(mut draft) => {
                 self.dialog = None;
+                let restored = self.restore_intake(path, &mut draft);
                 self.push_tab(ctx, draft, TabOrigin::Archive);
+                if let Err(error) = restored {
+                    self.notice(
+                        "Results ZIP opened without BCCSU intake",
+                        format!("Review the original day before reporting to BCCSU. {error}"),
+                    );
+                }
             }
             Err(error) => self.notice("Can't open this ZIP", error.to_string()),
         }
+    }
+
+    fn restore_intake(&mut self, path: &Path, draft: &mut Draft) -> Result<()> {
+        let known = self
+            .book
+            .history
+            .iter()
+            .filter(|record| record.id == draft.id)
+            .find_map(|record| record.daily.as_ref());
+        if let Some(reference) = known {
+            let folder = &reference.folder;
+            if bccsu::inspect(folder)?.restore(folder, draft)?.as_ref() != Some(reference) {
+                return Err(
+                    format!("Restore the original BCCSU day in {}.", folder.display()).into(),
+                );
+            }
+        } else {
+            let mut found = None;
+            for folder in [path.parent(), self.book.settings.folder.as_deref()]
+                .into_iter()
+                .flatten()
+            {
+                found = bccsu::inspect(folder)?.restore(folder, draft)?;
+                if found.is_some() {
+                    break;
+                }
+            }
+            if let Some(reference) = found {
+                self.book.record_daily(draft, &reference);
+                self.history_pending = true;
+            }
+        }
+        Ok(())
     }
 
     fn choose_photo(&mut self, ctx: &Context) {
@@ -966,7 +1006,7 @@ impl App {
         }
         if matches!(
             self.dialog,
-            Some(Dialog::Overwrite(..) | Dialog::Repeat(..) | Dialog::Batch(..))
+            Some(Dialog::Overwrite(..) | Dialog::ConfirmPrepared(..) | Dialog::Batch(..))
         ) {
             self.status = Some("Finish the open export dialog before dropping a file.".into());
             return;
@@ -1033,7 +1073,6 @@ impl App {
                     tabs: vec![token],
                     mode: self.mode,
                     skip_draft: false,
-                    confirmed: false,
                 },
             );
         }
@@ -1074,7 +1113,16 @@ impl App {
     }
 
     fn reexport(&self, draft: &Draft) -> bool {
-        draft.exported || self.book.history.iter().any(|entry| entry.id == draft.id)
+        let mut history = self
+            .book
+            .history
+            .iter()
+            .filter(|entry| entry.id == draft.id);
+        if self.mode == export::Mode::Bccsu {
+            history.any(|entry| entry.daily.is_some())
+        } else {
+            draft.exported || history.next().is_some()
+        }
     }
 
     fn resume_export(&mut self, ctx: &Context, selection: Selection) {
@@ -1107,16 +1155,6 @@ impl App {
             self.dialog = Some(Dialog::ContactUnavailable(selection));
             return;
         };
-        let repeats: Vec<_> = drafts
-            .iter()
-            .filter(|draft| self.reexport(draft))
-            .map(|draft| draft.title.clone())
-            .collect();
-
-        if !repeats.is_empty() && !selection.confirmed {
-            self.dialog = Some(Dialog::Repeat(selection, repeats));
-            return;
-        }
         let opus_folder = match self.export_opus_folder(&drafts, &folder, selection.mode) {
             Ok(folder) => folder,
             Err(error) => {
@@ -1315,17 +1353,11 @@ impl App {
                     return;
                 }
                 match result {
-                    Ok(prepared)
-                        if job.selection.confirmed || prepared.needs_confirmation.is_empty() =>
-                    {
+                    Ok(prepared) if prepared.plan.review.is_empty() => {
                         self.show_overwrite_or_write(ctx, job, prepared.plan);
                     }
                     Ok(prepared) => {
-                        self.dialog = Some(Dialog::ConfirmPrepared(
-                            job,
-                            prepared.plan,
-                            prepared.needs_confirmation,
-                        ));
+                        self.dialog = Some(Dialog::ConfirmPrepared(job, prepared.plan));
                     }
                     Err(error) => self.notice(
                         match job.selection.mode {
@@ -1365,16 +1397,13 @@ impl App {
                 let warning = success.cleanup_warning.map(|warning| warning.to_string());
                 self.complete(&job, &plan, success.written, warning);
             }
-            Event::Repeat(job, plan, names) => {
-                self.dialog = Some(Dialog::ConfirmPrepared(job, plan, names));
-            }
             Event::Blocked(message) => self.notice("Export stopped", message),
         }
     }
 
     fn finish_daily(
         &mut self,
-        mut job: Job,
+        job: Job,
         mut plan: Box<Plan>,
         wordpress: std::result::Result<gydt_results_compiler::WriteSuccess, WriteError>,
     ) {
@@ -1399,6 +1428,12 @@ impl App {
         };
         let daily_error = match daily {
             Ok(paths) => {
+                if let Some(batch) = &plan.daily {
+                    for draft in plan.drafts() {
+                        self.book.record_daily(draft, &batch.reference);
+                    }
+                    self.history_pending = true;
+                }
                 files.extend(paths);
                 None
             }
@@ -1454,8 +1489,6 @@ impl App {
             self.notice("Export incomplete", message);
             return;
         }
-        // The unfinished destination may have changed while the operator fixes it.
-        job.selection.confirmed = false;
         self.dialog = Some(Dialog::Partial(job, plan, message));
     }
 
@@ -1469,6 +1502,9 @@ impl App {
                     continue;
                 }
                 tab.draft.exported = true;
+                if plan.daily.is_some() && tab.origin == TabOrigin::Archive {
+                    tab.draft.archive_answers.clone_from(&draft.archive_answers);
+                }
                 tab.draft.suggested_title = None;
                 tab.draft.suggested_visit = None;
                 if !already_saved && tab.origin != TabOrigin::Archive {

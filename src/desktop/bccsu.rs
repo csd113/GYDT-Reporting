@@ -18,7 +18,8 @@ use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 use super::{
     archive::read_file,
-    model::{Result, digest, filename_stem, parse_visit},
+    model::{Draft, Result, digest, filename_stem, flat_text, parse_visit, valid_date},
+    store::History,
 };
 
 pub(super) const DATA: &str = "bccsu-export-data";
@@ -105,7 +106,7 @@ fn parse(bytes: &[u8]) -> Result<Vec<StringRecord>> {
     Ok(rows)
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
     id: Uuid,
@@ -147,7 +148,11 @@ fn check_rows(day: Date, rows: &[StringRecord], entries: &[Entry]) -> Result<()>
             )
             .into());
         }
-        if row.len() != 60
+        if entry.id.get_version() != Some(uuid::Version::Random)
+            || entry.id.get_variant() != uuid::Variant::RFC4122
+            || entry.sha256.len() != 64
+            || !entry.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || row.len() != 60
             || row.get(0) != Some("")
             || title.is_empty()
             || filename_stem(title) != title
@@ -158,6 +163,11 @@ fn check_rows(day: Date, rows: &[StringRecord], entries: &[Entry]) -> Result<()>
             || row.get(3) != Some(local.as_str())
             || instant.to_zoned_datetime(zone.clone()).date() != day
             || !matches!(row.get(4), Some("GYDT" | "WEST"))
+            || !matches!(row.get(8), Some("True" | "False"))
+            || [17, 19, 21]
+                .iter()
+                .any(|&column| !matches!(row.get(column), Some("Yes" | "No")))
+            || row.get(20) != Some("")
             || row.get(26).is_none_or(str::is_empty)
             || row
                 .iter()
@@ -249,6 +259,193 @@ fn sync(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// An accepted daily destination, independent of analysis date or ZIP history.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(super) struct Reference {
+    pub(super) folder: PathBuf,
+    day: String,
+}
+
+impl Reference {
+    fn new(folder: &Path, day: Date) -> Result<Self> {
+        Ok(Self {
+            folder: folder.canonicalize()?,
+            day: day.to_string(),
+        })
+    }
+
+    fn date(&self) -> Result<Date> {
+        valid_date(&self.day).ok_or_else(|| "Invalid saved BCCSU reporting day.".into())
+    }
+}
+
+fn read_index(path: &Path) -> Result<Option<Index>> {
+    if !exists(path)? {
+        return Ok(None);
+    }
+    let index: Index = serde_json::from_slice(&staged_file(path, MAX_TABLE)?).map_err(|e| {
+        format!(
+            "Invalid {}. Restore the matching .gydt-bccsu folder. {e}",
+            path.display()
+        )
+    })?;
+    if valid_date(&index.day).is_none() || index.entries.is_empty() {
+        return Err("Invalid or empty BCCSU day. Restore the matching day folder.".into());
+    }
+    Ok(Some(index))
+}
+
+#[derive(Default)]
+pub(super) struct Ledger {
+    index: Index,
+    rows: Vec<StringRecord>,
+}
+
+impl Ledger {
+    fn read(data: &Path, state: &Path) -> Result<Self> {
+        let csv = data.join(CSV);
+        let index = read_index(&state.join(INDEX))?;
+        if !exists(&csv)? {
+            if index.is_some() {
+                return Err(
+                    "Missing testresults.csv. Restore the last good CSV before exporting.".into(),
+                );
+            }
+            return Ok(Self::default());
+        }
+        let bytes = staged_file(&csv, MAX_TABLE)?;
+        let index = index.filter(|i| i.csv_hash == digest(&bytes))
+            .ok_or("CSV differs from the saved day or lacks its identity index. Restore the matching CSV and .gydt-bccsu folder.")?;
+        let rows = parse(&bytes)?;
+        check_rows(index.day.parse()?, &rows, &index.entries)?;
+        Ok(Self { index, rows })
+    }
+
+    pub(super) fn titles(&self) -> impl Iterator<Item = &str> {
+        self.rows.iter().filter_map(|row| row.get(1))
+    }
+
+    fn lookup(&self, id: Uuid) -> Option<(&Entry, &StringRecord)> {
+        self.index
+            .entries
+            .iter()
+            .zip(&self.rows)
+            .find(|(entry, _)| entry.id == id)
+    }
+
+    pub(super) fn restore(&self, folder: &Path, draft: &mut Draft) -> Result<Option<Reference>> {
+        let Some((_, row)) = self.lookup(draft.id) else {
+            return Ok(None);
+        };
+        let reference = Reference::new(folder, self.index.day.parse()?)?;
+        draft.intake.mail_in = row.get(8) == Some("True");
+        draft.intake.alert_recommended = row.get(17) == Some("Yes");
+        draft.unknown_lab = row.get(19) == Some("Yes");
+        draft.intake.flag_for_review = row.get(21) == Some("Yes");
+        if let Some(notes) = row.get(58)
+            && flat_text(notes) == draft.notes
+        {
+            notes.clone_into(&mut draft.notes);
+        }
+        if let Some(baseline) = &draft.archive_answers {
+            let restored: StringRecord = baseline
+                .iter()
+                .enumerate()
+                .map(|(column, field)| match column {
+                    8 | 17 | 19 | 21 => row.get(column).unwrap_or(field),
+                    58 => &draft.notes,
+                    _ => field,
+                })
+                .collect();
+            draft.archive_answers = Some(restored.into());
+        }
+        Ok(Some(reference))
+    }
+
+    pub(super) fn check_titles(&self, drafts: &[Draft]) -> Result<()> {
+        for draft in drafts {
+            let title = flat_text(&draft.title);
+            for (entry, other) in self.index.entries.iter().zip(self.titles()) {
+                if entry.id != draft.id && same_number(&title, other) {
+                    return Err(format!("{title} belongs to a different BCCSU submission. Check the sample number and OPUS source before exporting.").into());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn destination(
+        &self,
+        folder: &Path,
+        today: Date,
+        drafts: &[Draft],
+        history: &[History],
+    ) -> Result<Reference> {
+        let day = valid_date(&self.index.day).unwrap_or(today);
+        let proposed = Reference::new(folder, day)?;
+        for draft in drafts {
+            let existing = self.lookup(draft.id).is_some();
+            if let Some(prior) = history
+                .iter()
+                .filter(|record| record.id == draft.id)
+                .find_map(|record| record.daily.as_ref())
+                && (prior != &proposed || !existing)
+            {
+                return Err(format!(
+                    "{} was already reported to BCCSU on {} in {}. The selection for {day} in {} would create a separate copy or is missing the original row. Reconnect and select the original day folder, or reconcile the files with staff before exporting.",
+                    draft.title, prior.day, prior.folder.display(), proposed.folder.display()
+                ).into());
+            }
+            if day != today && !existing {
+                return Err(format!("{} is a new report for {today}. Choose today's folder instead of the BCCSU day {day}.", draft.title).into());
+            }
+        }
+        Ok(proposed)
+    }
+}
+
+fn same_number(title: &str, other: &str) -> bool {
+    if title.eq_ignore_ascii_case(other) {
+        return true;
+    }
+    if let (Some((a, x)), Some((b, y))) = (title.rsplit_once('-'), other.rsplit_once('-')) {
+        return a == b
+            && x.trim_start_matches('0') == y.trim_start_matches('0')
+            && gydt_results_compiler::standard_title(title)
+            && gydt_results_compiler::standard_title(other);
+    }
+    false
+}
+
+/// A read-only scan, also used before snapshotting OPUS for a WordPress-only
+/// export. Never create a journal, take a creating lock or promote pending data.
+pub(super) fn inspect(folder: &Path) -> Result<Ledger> {
+    directory(folder, false)?;
+    let state = folder.join(STATE);
+    let data = folder.join(DATA);
+    let has_state = match state.symlink_metadata() {
+        Ok(_) => {
+            directory(&state, false)?;
+            true
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e.into()),
+    };
+    if has_state && exists(&state.join(PENDING))? {
+        return Err("An interrupted BCCSU day needs recovery. Use Package BCCSU Data with the original folder and day.".into());
+    }
+    match data.symlink_metadata() {
+        Ok(info) if info.is_file() && ordinary(&info) && !has_state => return Ok(Ledger::default()),
+        Ok(_) => directory(&data, false)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !has_state => return Ok(Ledger::default()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !exists(&state.join(INDEX))? => {
+            return Ok(Ledger::default());
+        }
+        Err(e) => return Err(e.into()),
+    }
+    Ledger::read(&data, &state)
+}
+
 struct Staging {
     data: PathBuf,
     state: PathBuf,
@@ -266,6 +463,7 @@ impl Staging {
         additions: BTreeMap<PathBuf, NamedTempFile>,
         csv: &Path,
         has_csv: bool,
+        started: Date,
     ) -> Result<()> {
         let day = self.day;
         check_rows(day, &self.rows, &entries)?;
@@ -281,11 +479,11 @@ impl Staging {
         }
         let staged = temporary(&self.state, &bytes)?;
         let pending = temporary(&self.state, &serde_json::to_vec(&index)?)?;
-        require_day(day)?;
+        require_day(started)?;
         pending.persist(self.state.join(PENDING))?;
         sync(&self.state)?;
         for (target, file) in additions {
-            require_day(day)?;
+            require_day(started)?;
             file.persist_noclobber(target)?;
         }
         sync(&self.data)?;
@@ -294,7 +492,7 @@ impl Staging {
             self.spectrum(entry)?;
         }
         self.check_csv()?;
-        require_day(day)?;
+        require_day(started)?;
         if has_csv {
             staged.persist(csv)?;
         } else {
@@ -337,46 +535,33 @@ impl Staging {
         Ok(result)
     }
 
-    fn read_index(&self, name: &str) -> Result<Option<Index>> {
-        let path = self.state.join(name);
-        if !exists(&path)? {
-            return Ok(None);
+    fn load(&mut self) -> Result<()> {
+        self.pending = read_index(&self.state.join(PENDING))?;
+        if let Some(pending) = &self.pending {
+            if pending.day != self.day.to_string() {
+                return Err(format!("Choose the interrupted BCCSU day {}.", pending.day).into());
+            }
+            let csv = self.data.join(CSV);
+            if exists(&csv)? {
+                let bytes = staged_file(&csv, MAX_TABLE)?;
+                if pending.csv_hash == digest(&bytes) {
+                    check_rows(self.day, &parse(&bytes)?, &pending.entries)?;
+                    self.promote()?;
+                    self.pending = None;
+                }
+            }
         }
-        let index: Index = serde_json::from_slice(&staged_file(&path, MAX_TABLE)?)
-            .map_err(|e| format!("Invalid {name}. Restore the matching .gydt-bccsu folder. {e}"))?;
-        if index.day != self.day.to_string() || index.entries.is_empty() {
+        let ledger = Ledger::read(&self.data, &self.state)?;
+        if !ledger.rows.is_empty() && ledger.index.day != self.day.to_string() {
             return Err(format!(
-                "Wrong or empty BCCSU day. Choose the export folder for {}.",
+                "Wrong BCCSU day. Choose the export folder for {}.",
                 self.day
             )
             .into());
         }
-        Ok(Some(index))
-    }
-
-    fn load(&mut self) -> Result<()> {
-        self.pending = self.read_index(PENDING)?;
-        let csv = self.data.join(CSV);
-        if !exists(&csv)? {
-            if exists(&self.state.join(INDEX))? {
-                return Err(
-                    "Missing testresults.csv. Restore the last good CSV before exporting.".into(),
-                );
-            }
-            return Ok(());
-        }
-        let bytes = staged_file(&csv, MAX_TABLE)?;
-        self.rows = parse(&bytes)?;
-        let hash = digest(&bytes);
-        // Crash after CSV commit but before promoting the journal.
-        if self.pending.as_ref().is_some_and(|p| p.csv_hash == hash) {
-            self.promote()?;
-            self.pending = None;
-        }
-        self.index = self.read_index(INDEX)?
-            .filter(|index| index.csv_hash == hash)
-            .ok_or("CSV differs from the saved day or lacks its identity index. Restore the matching CSV and .gydt-bccsu folder.")?;
-        check_rows(self.day, &self.rows, &self.index.entries)
+        self.index = ledger.index;
+        self.rows = ledger.rows;
+        Ok(())
     }
 
     fn promote(&self) -> Result<()> {
@@ -465,33 +650,165 @@ fn require_day(day: Date) -> Result<()> {
     Ok(())
 }
 
-// Only a prompt hint. Publication authenticates the whole CSV/index pair again
-// under the writer lock and never uses this read to authorize a replacement.
-pub(super) fn recorded_ids(folder: &Path, day: Date) -> Result<BTreeSet<Uuid>> {
-    let state = folder.join(STATE);
-    directory(&state, false)?;
-    let mut ids = BTreeSet::new();
-    for name in [INDEX, PENDING] {
-        let path = state.join(name);
-        if exists(&path)? {
-            let index: Index = serde_json::from_slice(&staged_file(&path, MAX_TABLE)?)?;
-            if index.day == day.to_string() {
-                ids.extend(index.entries.into_iter().map(|entry| entry.id));
+/// The immutable row and spectrum evidence shown for each replacement.
+pub(super) struct Batch {
+    pub(super) reference: Reference,
+    target: same_file::Handle,
+    prior: BTreeMap<Uuid, (Entry, StringRecord)>,
+    samples: Vec<DailySample>,
+}
+
+impl Batch {
+    pub(super) fn prepare(
+        reference: Reference,
+        mut samples: Vec<DailySample>,
+        ledger: &Ledger,
+        drafts: &mut [Draft],
+        history: &[History],
+        review: &mut Vec<String>,
+    ) -> Result<Self> {
+        let target = same_file::Handle::from_path(&reference.folder)?;
+        let mut prior = BTreeMap::new();
+        let destination = format!("{} in {}", reference.day, reference.folder.display());
+        for (sample, draft) in samples.iter_mut().zip(drafts) {
+            let title = &draft.title;
+            if draft.unknown_lab {
+                sample.row = sample
+                    .row
+                    .iter()
+                    .enumerate()
+                    .map(|(column, value)| if column == 19 { "Yes" } else { value })
+                    .collect();
+            }
+            let baseline = draft
+                .archive_answers
+                .as_mut()
+                .map(|original| std::mem::replace(original, sample.row.clone().into()));
+            if let Some((entry, old)) = ledger.lookup(sample.id) {
+                let row = correction(&sample.row, old, baseline.as_deref());
+                let changes = differences(old, &row);
+                review.push(format!(
+                    "{title} · BCCSU {destination}\nOriginal visit {}. {changes}",
+                    old.get(3).unwrap_or_default()
+                ));
+                prior.insert(sample.id, (entry.clone(), old.clone()));
+                sample.row = row;
+            } else if draft.exported || history.iter().any(|record| record.id == sample.id) {
+                let row = &sample.row;
+                review.push(format!(
+                    "{title} · First BCCSU report here, {destination}. Confirm there is no earlier report elsewhere. A Results ZIP does not record intake. Review Mail-in {}, Alert recommended {}, Saved for confirmatory {}, Flag for review {}.",
+                    row.get(8).unwrap_or_default(), row.get(17).unwrap_or_default(),
+                    row.get(19).unwrap_or_default(), row.get(21).unwrap_or_default()
+                ));
             }
         }
+        Ok(Self {
+            reference,
+            target,
+            prior,
+            samples,
+        })
     }
-    Ok(ids)
+
+    fn check_folder(&self, folder: &Path) -> Result<()> {
+        if same_file::Handle::from_path(folder)? != self.target {
+            return Err("The reviewed BCCSU folder changed. Start Export again.".into());
+        }
+        Ok(())
+    }
+}
+
+fn correction(
+    row: &StringRecord,
+    old: &StringRecord,
+    baseline: Option<&StringRecord>,
+) -> StringRecord {
+    row.iter()
+        .enumerate()
+        .map(|(column, value)| {
+            // Never mistake an older ZIP, flattened notes, or an absent intake
+            // answer for an instruction to replace a newer daily value.
+            if column == 3 || baseline.is_some_and(|original| original.get(column) == Some(value)) {
+                old.get(column).unwrap_or(value)
+            } else {
+                value
+            }
+        })
+        .collect()
+}
+
+fn differences(old: &StringRecord, next: &StringRecord) -> String {
+    let columns = header();
+    let changes = columns
+        .iter()
+        .zip(old.iter().zip(next))
+        .filter_map(|(column, (before, after))| {
+            (before != after).then(|| format!("{column}  {before} → {after}"))
+        })
+        .collect::<Vec<_>>();
+    if changes.is_empty() {
+        "No changes to the daily row.".into()
+    } else {
+        changes.join("\n")
+    }
+}
+
+fn same_result(row: &StringRecord, other: &StringRecord) -> bool {
+    row.iter()
+        .enumerate()
+        .all(|(column, value)| column == 3 || Some(value) == other.get(column))
+}
+
+impl Staging {
+    fn check_batch(&self, batch: &Batch) -> Result<()> {
+        for sample in &batch.samples {
+            let (name, bytes) = sample.spectrum();
+            let prior = batch.prior.get(&sample.id);
+            if let Some((entry, row)) = self
+                .index
+                .entries
+                .iter()
+                .zip(&self.rows)
+                .find(|(entry, _)| entry.id == sample.id)
+            {
+                if entry.name != name || entry.sha256 != digest(bytes) {
+                    return Err(format!("{} already belongs to this sample. Restore the original title and spectrum or select the correct OPUS source before correcting it.", entry.name).into());
+                }
+                if same_result(row, &sample.row)
+                    || prior.is_some_and(|(saved, old)| saved == entry && old == row)
+                {
+                    continue;
+                }
+            } else if prior.is_none() {
+                if self
+                    .index
+                    .entries
+                    .iter()
+                    .any(|other| other.name.eq_ignore_ascii_case(name))
+                {
+                    return Err(format!("{name} belongs to a different submission. Check the sample number and OPUS source.").into());
+                }
+                continue;
+            }
+            return Err(format!(
+                "{name} changed after review. Start Export again to review the current BCCSU row."
+            )
+            .into());
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn publish(
     folder: &Path,
-    day: Date,
+    started: Date,
     click: &str,
-    samples: &[DailySample],
-    confirmed: bool,
+    batch: &Batch,
 ) -> Result<Vec<PathBuf>> {
-    require_day(day)?;
-    let mut current = Staging::open(folder, day, true)?;
+    require_day(started)?;
+    batch.check_folder(folder)?;
+    let mut current = Staging::open(folder, batch.reference.date()?, true)?;
+    current.check_batch(batch)?;
     let mut entries = current.index.entries.clone();
     let mut files = current.files()?;
     let has_csv = !current.rows.is_empty();
@@ -510,69 +827,41 @@ pub(super) fn publish(
     let csv = current.data.join(CSV);
     let mut written = vec![csv.clone()];
     let mut additions = BTreeMap::new();
-    for sample in samples {
+    for sample in &batch.samples {
         let (name, bytes) = sample.spectrum();
-        let row = &sample.row;
+        let target = current.data.join(name);
+        written.push(target.clone());
+        if let Some(i) = entries.iter().position(|other| other.id == sample.id) {
+            let old = current.rows.get_mut(i).ok_or("Missing CSV record.")?;
+            if !same_result(old, &sample.row) {
+                old.clone_from(&sample.row);
+            }
+            continue;
+        }
         let entry = Entry {
             id: sample.id,
             name: name.to_owned(),
             sha256: digest(bytes),
             click: click.into(),
         };
-        let target = current.data.join(name);
-        written.push(target.clone());
-        if let Some(i) = entries.iter().position(|other| other.id == sample.id) {
-            let previous = entries.get_mut(i).ok_or("Missing sample identity.")?;
-            let old = current.rows.get_mut(i).ok_or("Missing CSV record.")?;
-            if previous.name != name || previous.sha256 != entry.sha256 {
-                return Err(format!("This sample already owns {}. Restore the same title and spectrum before correcting its result.", previous.name).into());
+        if files.remove(name) {
+            if !current.pending.as_ref().is_some_and(|index| {
+                index.entries.iter().any(|other| {
+                    other.id == entry.id && other.name == name && other.sha256 == entry.sha256
+                })
+            }) {
+                return Err(
+                    format!("Untracked spectrum {name}. Review it before exporting.").into(),
+                );
             }
-            // A retry changes only the click time. Preserve the original visit.
-            if old
-                .iter()
-                .enumerate()
-                .all(|(n, value)| n == 3 || Some(value) == row.get(n))
-            {
-                continue;
-            }
-            if !confirmed {
-                return Err(format!(
-                    "{name} has a saved result. Confirm the correction with Re-export."
-                )
-                .into());
-            }
-            old.clone_from(row);
-            *previous = entry;
+            current.spectrum(&entry)?;
+        } else if exists(&target)? {
+            return Err(format!("Filename collision for {name}. Check case.").into());
         } else {
-            if entries
-                .iter()
-                .any(|other| other.name.eq_ignore_ascii_case(name))
-            {
-                return Err(format!(
-                    "{name} belongs to a different submission. Check the sample number."
-                )
-                .into());
-            }
-            if files.remove(name) {
-                // Only reclaim an interrupted install recorded for this same UUID.
-                if !current.pending.as_ref().is_some_and(|index| {
-                    index.entries.iter().any(|other| {
-                        other.id == entry.id && other.name == name && other.sha256 == entry.sha256
-                    })
-                }) {
-                    return Err(
-                        format!("Untracked spectrum {name}. Review it before exporting.").into(),
-                    );
-                }
-                current.spectrum(&entry)?;
-            } else if exists(&target)? {
-                return Err(format!("Filename collision for {name}. Check case.").into());
-            } else {
-                additions.insert(target, temporary(&current.state, bytes)?);
-            }
-            entries.push(entry);
-            current.rows.push(row.clone());
+            additions.insert(target, temporary(&current.state, bytes)?);
         }
+        entries.push(entry);
+        current.rows.push(sample.row.clone());
     }
     if let Some(name) = files.first() {
         return Err(format!(
@@ -580,7 +869,7 @@ pub(super) fn publish(
         )
         .into());
     }
-    current.commit(entries, additions, &csv, has_csv)?;
+    current.commit(entries, additions, &csv, has_csv, started)?;
     Ok(written)
 }
 

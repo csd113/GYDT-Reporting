@@ -633,7 +633,12 @@ impl App {
                     let (status, gap) = footer_columns(ui.available_width());
                     column_pair(ui, status, gap, |ui, left| {
                         if left {
-                            if let Some(error) = self.save_error.as_ref().or(self.status.as_ref()) {
+                            if let Some(error) = self
+                                .save_error
+                                .as_ref()
+                                .or(self.sequence.error.as_ref())
+                                .or(self.status.as_ref())
+                            {
                                 ui.add(
                                     egui::Label::new(bold(error, 12.0).color(INVALID)).truncate(),
                                 )
@@ -1358,14 +1363,15 @@ fn right_column(
     use_and_effects(ui, draft);
     ui.collapsing("Advanced", |ui| {
         use gydt_results_compiler::Lab;
+        let mut saved = draft.saved_for_confirmatory();
         let intake = &mut draft.intake;
         ui.horizontal_wrapped(|ui| {
             ui.label("Alert recommended");
             ui.radio_value(&mut intake.alert_recommended, false, "No");
             ui.radio_value(&mut intake.alert_recommended, true, "Yes");
         });
-        let mut saved = intake.confirmatory_lab != Lab::None;
         if ui.checkbox(&mut saved, "Saved for confirmatory").changed() {
+            draft.unknown_lab = false;
             intake.confirmatory_lab = if saved { Lab::Substance } else { Lab::None };
         }
         if saved {
@@ -1374,6 +1380,11 @@ fn right_column(
                 ui.radio_value(&mut intake.confirmatory_lab, Lab::Substance, "Substance");
                 ui.radio_value(&mut intake.confirmatory_lab, Lab::Das, "DAS");
             });
+            if intake.confirmatory_lab != Lab::None {
+                draft.unknown_lab = false;
+            } else {
+                ui.label("The daily file records Saved, but the lab is unknown.");
+            }
         }
         ui.checkbox(&mut intake.flag_for_review, "Flag for review");
         if draft.effects == Some(true) {
@@ -2828,12 +2839,8 @@ impl App {
             Dialog::Partial(job, plan, _) | Dialog::Overwrite(job, plan) => {
                 self.write_plan(ctx, job, plan);
             }
-            Dialog::Repeat(mut selection, _) => {
-                selection.confirmed = true;
-                self.resume_export(ctx, selection);
-            }
-            Dialog::ConfirmPrepared(mut job, plan, _) => {
-                job.selection.confirmed = true;
+            Dialog::ConfirmPrepared(job, mut plan) => {
+                plan.review.clear();
                 self.show_overwrite_or_write(ctx, job, plan);
             }
             _ => {}
@@ -2920,7 +2927,6 @@ impl App {
                             mode: self.mode,
                             tabs,
                             skip_draft,
-                            confirmed: false,
                         },
                     );
                 }
@@ -2996,18 +3002,14 @@ impl App {
                 dialog_buttons(ui, "Back", "Skip draft", ModalAction::ConfirmExport)
             }
             Dialog::Batch(selected, skip_draft) => self.batch_picker(ui, selected, skip_draft),
-            Dialog::Repeat(selection, names)
-            | Dialog::ConfirmPrepared(super::Job { selection, .. }, _, names) => {
-                modal_title(ui, "Re-export");
-                if selection.mode != export::Mode::WordPress {
-                    ui.label("Confirm to correct changed BCCSU results for these sample IDs. Unchanged rows keep their original visit time.");
-                }
+            Dialog::ConfirmPrepared(_, plan) => {
+                modal_title(ui, "Review export");
                 ScrollArea::vertical().max_height(230.0).show(ui, |ui| {
-                    for title in names {
-                        ui.label(format!("Sample number {title} has already been used."));
+                    for change in &plan.review {
+                        ui.label(change);
                     }
                 });
-                dialog_buttons(ui, "Cancel", "Re-export", ModalAction::ConfirmExport)
+                dialog_buttons(ui, "Cancel", "Confirm export", ModalAction::ConfirmExport)
             }
             Dialog::Partial(_, plan, message) => {
                 modal_title(ui, "Export incomplete");
@@ -3096,7 +3098,6 @@ impl App {
             mode: self.mode,
             tabs,
             skip_draft: *skip_draft,
-            confirmed: false,
         };
         let drafts = self.export_drafts(&selection);
         let recipient = if *skip_draft || self.mode == export::Mode::Bccsu {
@@ -3185,7 +3186,7 @@ const fn dialog_key(dialog: &Dialog) -> &'static str {
         #[cfg(target_os = "windows")]
         Dialog::Webcam(_) => "webcam preview",
         Dialog::Batch(..) => "sample selection",
-        Dialog::Repeat(..) | Dialog::ConfirmPrepared(..) => "re-export warning",
+        Dialog::ConfirmPrepared(..) => "re-export warning",
         Dialog::Overwrite(..) => "overwrite warning",
         Dialog::Partial(..) => "retry incomplete destination",
         Dialog::Notice(..) => "error notice",

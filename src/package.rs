@@ -259,6 +259,31 @@ impl BatchMedia<'_, '_> {
     }
 }
 
+impl Sample {
+    /// Project the visible answers for comparing an opened result with later
+    /// edits. This does not look up a spectrum or authorize publication.
+    ///
+    /// # Errors
+    /// Returns a validation error for invalid sample fields or reporting data.
+    pub fn reporting_preview(
+        &self,
+        profile: &Profile,
+        report: &Reporting,
+    ) -> Result<csv::StringRecord, ExportError> {
+        if !report.valid() {
+            return Err(invalid(
+                "reporting",
+                "Review the visit date and advanced fields.",
+            ));
+        }
+        let catalogue = profile.catalogue();
+        let payload = validate(self, catalogue, profile.site(self.site).token())?;
+        Ok(payload
+            .csv_row(catalogue, report, self.notes.as_deref())
+            .into())
+    }
+}
+
 /// One validated row and the guarded spectrum used by both destinations.
 pub struct DailySample {
     pub id: Uuid,

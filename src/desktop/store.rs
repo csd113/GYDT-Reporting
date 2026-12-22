@@ -11,7 +11,10 @@ use jiff::civil::Date;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
-use super::model::{Draft, Result, Site, parse_visit, valid_date};
+use super::{
+    bccsu,
+    model::{Draft, Result, Site, parse_visit, valid_date},
+};
 
 #[derive(Clone, Deserialize, Serialize)]
 #[expect(
@@ -140,6 +143,8 @@ pub(super) struct History {
     title: String,
     site: Site,
     day: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) daily: Option<bccsu::Reference>,
 }
 
 impl History {
@@ -159,6 +164,7 @@ impl History {
             title: draft.title.clone(),
             site: draft.site,
             day: draft.analysis_date.clone(),
+            daily: None,
         }
     }
 }
@@ -226,6 +232,13 @@ impl Book {
     pub(super) fn add_history(&mut self, draft: &Draft) {
         if !self.has_export(draft) {
             self.history.push(History::from_draft(draft));
+        }
+    }
+
+    pub(super) fn record_daily(&mut self, draft: &Draft, reference: &bccsu::Reference) {
+        self.add_history(draft);
+        if let Some(entry) = self.history.iter_mut().find(|entry| entry.id == draft.id) {
+            entry.daily = Some(reference.clone());
         }
     }
 }
@@ -438,12 +451,26 @@ fn save(path: &Path, value: &impl Serialize) -> Result<()> {
 pub(super) struct Sequence {
     published: HashMap<String, u64>,
     available: bool,
+    pub(super) error: Option<String>,
 }
 
 impl Sequence {
     pub(super) fn scan(&mut self, folder: Option<&Path>) {
         let scanned = folder.map(scan_names).transpose();
         self.available = matches!(scanned, Ok(Some(_)));
+        self.error = None;
+        if let (Some(folder), Ok(_)) = (folder, &scanned) {
+            match bccsu::inspect(folder) {
+                Ok(day) => {
+                    for title in day.titles() {
+                        self.observe_published(title);
+                    }
+                }
+                Err(error) => {
+                    self.error = Some(format!("Can't check BCCSU sample numbers. {error}"));
+                }
+            }
+        }
         // Retain previously verified numbers if a synced destination goes away.
         for stem in scanned.ok().flatten().unwrap_or_default() {
             self.observe_published(&stem);
@@ -481,7 +508,7 @@ impl Sequence {
             .filter_map(serial_in_prefix)
             .chain(self.published.get(prefix).copied())
             .max();
-        if highest.is_none() && !self.available {
+        if self.error.is_some() || (highest.is_none() && !self.available) {
             return None;
         }
         // Open tabs hold individual numbers, not a high-water mark. Closing

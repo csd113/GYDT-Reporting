@@ -8,13 +8,13 @@ use std::{
 
 use eframe::egui;
 use gydt_results_compiler::{
-    ConflictSnapshot, Contact, DailySample, ExportRequest, OpusSource, PreparedExport, Profile,
-    Reporting, ReportingBatch, Spectrum, WriteError, WriteSuccess,
+    ConflictSnapshot, Contact, ExportRequest, OpusSource, PreparedExport, Profile, Reporting,
+    ReportingBatch, Spectrum, WriteError, WriteSuccess,
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 
 use super::{
-    archive,
+    archive, bccsu,
     model::{Channel, Draft, Result, SpectrumChoice, digest, filename_stem},
     store::History,
 };
@@ -77,7 +77,6 @@ pub(super) struct Selection {
     pub(super) tabs: Vec<u64>,
     pub(super) mode: Mode,
     pub(super) skip_draft: bool,
-    pub(super) confirmed: bool,
 }
 
 pub(super) struct Job {
@@ -107,7 +106,8 @@ pub(super) struct Plan {
     pub(super) click: Click,
     pub(super) wordpress: bool,
     pub(super) preparation_error: Option<String>,
-    pub(super) daily: Option<Vec<DailySample>>,
+    pub(super) daily: Option<bccsu::Batch>,
+    pub(super) review: Vec<String>,
     pub(super) daily_result: Option<Result<Vec<PathBuf>>>,
     pub(super) approved: ConflictSnapshot,
     output: PreparedExport,
@@ -120,7 +120,6 @@ pub(super) struct Plan {
 
 pub(super) struct Prepared {
     pub(super) plan: Box<Plan>,
-    pub(super) needs_confirmation: Vec<String>,
 }
 
 pub(super) enum Event {
@@ -131,7 +130,6 @@ pub(super) enum Event {
         Box<Plan>,
         std::result::Result<WriteSuccess, WriteError>,
     ),
-    Repeat(Job, Box<Plan>, Vec<String>),
     Blocked(String),
 }
 
@@ -223,10 +221,11 @@ impl Worker {
             if !plan.approved.directory_unchanged() || plan.click.day != reporting_day {
                 return Event::Blocked("The export day or folder changed. Start Export again.".into());
             }
-            match check_existing(&plan, &profile) {
-                Ok(found) if found.is_empty() || job.selection.confirmed => {}
-                Ok(titles) => return Event::Repeat(job, plan, titles),
-                Err(error) => return Event::Blocked(error.to_string()),
+            if !plan.review.is_empty() {
+                return Event::Blocked("Review the selected results before exporting.".into());
+            }
+            if let Err(error) = check_existing(&plan, &profile) {
+                return Event::Blocked(error.to_string());
             }
             let written = plan.write_checked(|| {
                 if super::analysis_day().map_err(io::Error::other)? != reporting_day {
@@ -241,7 +240,7 @@ impl Worker {
             {
                 plan.daily_result = Some(if plan.approved.directory_unchanged() {
                     super::bccsu::publish(
-                        plan.folder(), reporting_day, &plan.click.local(), samples, job.selection.confirmed,
+                        plan.folder(), reporting_day, &plan.click.local(), samples,
                     )
                 } else {
                     Err("The export folder changed. Review the destination.".into())
@@ -486,7 +485,7 @@ fn export_contact(drafts: &[Draft], skip_draft: bool) -> Result<Contact<'_>> {
     )
 }
 
-fn prepare_at(
+pub(super) fn prepare_at(
     selection: &Selection,
     drafts: &mut [Draft],
     destination: &Destination,
@@ -496,15 +495,22 @@ fn prepare_at(
     let folder = destination.folder.as_path();
     let app_data = destination.app_data.as_deref();
     let mut samples = export_samples(drafts)?;
-    let history = history
+    let ledger = bccsu::inspect(folder)?;
+    ledger.check_titles(drafts)?;
+    let reference = (selection.mode != Mode::WordPress)
+        .then(|| ledger.destination(folder, destination.click.day, drafts, history))
+        .transpose()?;
+    let entries = history
         .iter()
         .map(History::entry)
         .collect::<Result<Vec<_>>>()?;
-    let confirmed_reexports: Vec<_> = drafts
+    // Preparing a preview is read-only. Only previously recorded UUIDs can
+    // pass history validation here. Publication requires review of this plan.
+    let repeats = drafts
         .iter()
-        .filter(|_| selection.confirmed)
+        .filter(|draft| draft.exported || history.iter().any(|record| record.id == draft.id))
         .map(|draft| draft.id)
-        .collect();
+        .collect::<Vec<_>>();
     let (spectra, opus) = selected_spectra(drafts, destination)?;
     let reports = if selection.mode == Mode::WordPress {
         Vec::new()
@@ -514,8 +520,8 @@ fn prepare_at(
     let request = ExportRequest {
         contact: Contact::WordPressOnly,
         exported_at: Timestamp::now(),
-        history: &history,
-        confirmed_reexports: &confirmed_reexports,
+        history: &entries,
+        confirmed_reexports: &repeats,
     };
     let batch = ReportingBatch::new(
         &mut samples,
@@ -525,8 +531,9 @@ fn prepare_at(
         &spectra,
         &reports,
     )?;
-    let daily = (selection.mode != Mode::WordPress)
-        .then(|| batch.daily_samples())
+    let rows = reference
+        .as_ref()
+        .map(|_| batch.daily_samples())
         .transpose()?;
     let wordpress = selection.mode != Mode::Bccsu;
     let mut preparation_error = None;
@@ -536,7 +543,7 @@ fn prepare_at(
             export_photo(drafts, index, destination.use_webp)
         })?;
         let summary = attachment_summary(drafts, &output);
-        let retained = if daily.is_some() {
+        let retained = if rows.is_some() {
             retain_matching(&mut output, folder)
         } else {
             Vec::new()
@@ -551,7 +558,7 @@ fn prepare_at(
     });
     let (output, approved, (attachments, review_spectra), retained) = match prepared {
         Some(Ok(pair)) => pair,
-        Some(Err(error)) if daily.is_none() => return Err(error),
+        Some(Err(error)) if rows.is_none() => return Err(error),
         other => {
             preparation_error = other
                 .and_then(std::result::Result::err)
@@ -564,7 +571,15 @@ fn prepare_at(
     for (draft, sample) in drafts.iter_mut().zip(samples) {
         draft.code_word = sample.code_word;
     }
-    let plan = Plan {
+    let mut review = Vec::new();
+    let daily = reference
+        .zip(rows)
+        .map(|(reference, rows)| {
+            bccsu::Batch::prepare(reference, rows, &ledger, drafts, history, &mut review)
+        })
+        .transpose()?;
+    let mut plan = Plan {
+        review,
         retained,
         click: destination.click.clone(),
         wordpress,
@@ -578,10 +593,19 @@ fn prepare_at(
         app_data: app_data.map(Path::to_owned),
         drafts: drafts.to_vec(),
     };
-    let needs_confirmation = check_existing(&plan, profile)?;
+    let existing = check_existing(&plan, profile)?;
+    if plan.daily.is_none() {
+        for draft in drafts.iter() {
+            if repeats.contains(&draft.id) || existing.contains(&draft.id) {
+                plan.review.push(format!(
+                    "{} · Re-export this WordPress result with the same sample ID.",
+                    draft.title
+                ));
+            }
+        }
+    }
     Ok(Prepared {
         plan: Box::new(plan),
-        needs_confirmation,
     })
 }
 
@@ -615,18 +639,9 @@ fn attachment_summary(drafts: &[Draft], output: &PreparedExport) -> (Vec<String>
     (attachments, review_spectra)
 }
 
-fn check_existing(plan: &Plan, profile: &Profile) -> Result<Vec<String>> {
+fn check_existing(plan: &Plan, profile: &Profile) -> Result<Vec<uuid::Uuid>> {
     let mut same_sample = Vec::new();
-    if plan.daily.is_some()
-        && let Ok(ids) = super::bccsu::recorded_ids(plan.folder(), plan.click.day)
-    {
-        same_sample.extend(
-            plan.drafts
-                .iter()
-                .filter(|draft| ids.contains(&draft.id))
-                .map(|draft| draft.title.clone()),
-        );
-    }
+    bccsu::inspect(plan.folder())?.check_titles(plan.drafts())?;
     if !plan.wordpress {
         return Ok(same_sample);
     }
@@ -646,8 +661,8 @@ fn check_existing(plan: &Plan, profile: &Profile) -> Result<Vec<String>> {
             if matches_title && existing_id != draft.id {
                 return Err(format!("Sample number {} has already been used.", draft.title).into());
             }
-            if existing_id == draft.id && !same_sample.contains(&draft.title) {
-                same_sample.push(draft.title.clone());
+            if existing_id == draft.id {
+                same_sample.push(draft.id);
             }
         }
     }

@@ -1,3 +1,5 @@
+mod lifecycle;
+
 use std::{
     fs,
     io::{Cursor, Read as _, Write as _},
@@ -658,7 +660,6 @@ fn desktop_exports_exact_sms_with_embedded_and_legacy_profiles() -> Result<()> {
         tabs: vec![0],
         mode: super::export::Mode::WordPress,
         skip_draft: false,
-        confirmed: false,
     };
     for profile in [Profile::embedded()?, Profile::load(sidecar.path())?] {
         let folder = tempfile::tempdir()?;
@@ -700,7 +701,6 @@ fn combined_contact_resolves_across_tab_orders_and_uses_the_first_title() -> Res
         tabs: vec![0, 1],
         mode: super::export::Mode::WordPress,
         skip_draft: false,
-        confirmed: false,
     };
     for (channel, address, extension) in [
         (Channel::Email, "case@example.invalid", "eml"),
@@ -1126,7 +1126,6 @@ fn opus_batch_preflight_and_immutable_zip_and_sibling() -> Result<()> {
         tabs: vec![0, 1],
         mode: super::export::Mode::WordPress,
         skip_draft: false,
-        confirmed: false,
     };
     let export = |drafts: &mut [Draft], opus| {
         super::export::prepare(&batch, drafts, destination.path(), &[], &profile, opus)
@@ -1217,7 +1216,6 @@ fn reopened_zip_keeps_exact_spectrum_until_explicit_review() -> Result<()> {
         tabs: vec![1],
         mode: super::export::Mode::WordPress,
         skip_draft: true,
-        confirmed: true,
     };
     let prepare = |draft: &mut Draft, folder| {
         super::export::prepare(
@@ -1317,7 +1315,6 @@ fn stage_opus_wordpress_qa() -> Result<()> {
         tabs: vec![0],
         mode: super::export::Mode::WordPress,
         skip_draft: true,
-        confirmed: false,
     };
     let prepared = super::export::prepare(
         &selection,
@@ -1396,7 +1393,6 @@ fn linked_visit_contact_follows_actual_source_but_never_an_archive() -> Result<(
         tabs: vec![app.tabs.get(third).ok_or("Missing third tab")?.token],
         mode: super::export::Mode::WordPress,
         skip_draft: false,
-        confirmed: false,
     };
     let primary = app.tabs.first_mut().ok_or("Missing primary")?;
     primary.draft.title = format!("{prefix}007");
@@ -1456,7 +1452,6 @@ fn a_different_profile_zip_still_reserves_its_number() -> Result<()> {
         tabs: vec![0],
         mode: super::export::Mode::WordPress,
         skip_draft: true,
-        confirmed: true,
     };
     let Err(error) = super::export::prepare(
         &selection,
@@ -2139,7 +2134,6 @@ fn interrupted_batch_reserves_only_numbers_whose_zips_were_published() -> Result
             tabs: app.tabs.iter().map(|tab| tab.token).collect(),
             mode: super::export::Mode::WordPress,
             skip_draft: true,
-            confirmed: false,
         },
     );
     let Event::Prepared(job, _, prepared) = worker_event(&mut app)? else {
@@ -2253,15 +2247,20 @@ fn combined_export_retries_and_packages_the_same_sample_without_contact_details(
 
     app.completion = None;
     app.export_active(&ctx);
-    let Some(Dialog::Repeat(mut selection, _)) = app.dialog.take() else {
+    let event = worker_event(&mut app)?;
+    app.handle_export(&ctx, event);
+    let Some(Dialog::ConfirmPrepared(job, mut plan)) = app.dialog.take() else {
         return Err("Expected re-export confirmation".into());
     };
-    selection.confirmed = true;
-    app.resume_export(&ctx, selection);
-    for _ in 0..2 {
-        let event = worker_event(&mut app)?;
-        app.handle_export(&ctx, event);
-    }
+    assert!(
+        plan.review
+            .iter()
+            .any(|message| message.contains("No changes"))
+    );
+    plan.review.clear();
+    app.show_overwrite_or_write(&ctx, job, plan);
+    let event = worker_event(&mut app)?;
+    app.handle_export(&ctx, event);
     assert!(app.completion.is_some());
     assert_eq!(fs::read(zip)?, original);
     assert_eq!(fs::read(&csv)?, table);
@@ -2360,7 +2359,6 @@ fn retry_does_not_authorize_overwriting_a_result_saved_during_recovery() -> Resu
     draft.notes = "Later correction".into();
     let selection = export::Selection {
         mode: export::Mode::Bccsu,
-        confirmed: false,
         ..job.selection.clone()
     };
     let other = export::prepare(
@@ -2388,6 +2386,11 @@ fn retry_does_not_authorize_overwriting_a_result_saved_during_recovery() -> Resu
         saved,
         "Retry overwrote a newer result"
     );
-    assert!(matches!(event, export::Event::Repeat(..)));
+    app.handle_export(&ctx, event);
+    assert!(app.completion.is_none());
+    assert!(matches!(
+        app.dialog,
+        Some(Dialog::Notice(..) | Dialog::Partial(..))
+    ));
     Ok(())
 }
