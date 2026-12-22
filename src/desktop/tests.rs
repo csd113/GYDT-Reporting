@@ -868,65 +868,6 @@ fn picker_exports_canonical_jpg_without_changing_source_or_image_bytes() -> Resu
     Ok(())
 }
 
-#[cfg(target_os = "windows")]
-#[test]
-fn dropped_photo_renames_without_overwriting_and_does_not_move_before_confirmation() -> Result<()> {
-    use eframe::egui::RawInput;
-
-    let root = tempfile::tempdir()?;
-    let (ctx, mut app) = open_app(root.path())?;
-    let jpeg = make_sample()?
-        .photo
-        .ok_or("Missing fixture JPEG")?
-        .bytes()?;
-    let tab = app.tabs.first_mut().ok_or("Missing sample tab")?;
-    tab.draft.title = "SYNTHETIC-901".into();
-    let first = root.path().join("camera-one.JPG");
-    let second = root.path().join("camera-two.jpeg");
-    let target = root.path().join("SYNTHETIC-901.jpg");
-    let send_drop = |app: &mut super::App, path: &Path| {
-        ctx.run_ui(
-            RawInput {
-                dropped_files: vec![std::sync::Arc::new(DroppedPath(path.to_owned()))],
-                ..Default::default()
-            },
-            |ui| app.dropped(ui.ctx()),
-        )
-        .textures_delta
-        .clear();
-    };
-    fs::write(&first, &jpeg)?;
-    fs::write(&second, &jpeg)?;
-    send_drop(&mut app, &first);
-    assert!(!first.exists());
-    assert_eq!(fs::read(&target)?, jpeg);
-    send_drop(&mut app, &second);
-    let Some(super::Dialog::ReplacePhoto(index, photo)) = app.dialog.take() else {
-        return Err("Expected explicit replace confirmation".into());
-    };
-    assert_eq!(fs::read(&second)?, jpeg);
-    app.finish_photo(&ctx, index, photo);
-    assert!(matches!(
-        app.dialog,
-        Some(super::Dialog::Notice(
-            "Photo attached; original not renamed",
-            _
-        ))
-    ));
-    assert_eq!(fs::read(&second)?, jpeg);
-    assert_eq!(fs::read(&target)?, jpeg);
-    let tab = app.tabs.first().ok_or("Missing sample tab")?;
-    assert_eq!(
-        tab.draft
-            .photo
-            .as_ref()
-            .ok_or("No attached photo")?
-            .bytes()?,
-        jpeg
-    );
-    Ok(())
-}
-
 #[test]
 fn rejected_picker_photo_keeps_current_tab_and_attachment() -> Result<()> {
     let temp = tempfile::tempdir()?;

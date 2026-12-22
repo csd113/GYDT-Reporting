@@ -293,6 +293,8 @@ impl App {
                 })
                 .inner;
             match action {
+                #[cfg(target_os = "windows")]
+                CompletionAction::Rename(token) => self.rename_source(token),
                 CompletionAction::Back => self.completion = None,
                 CompletionAction::Next => self.new_tab(&ctx, false),
                 CompletionAction::None => {}
@@ -2435,6 +2437,8 @@ enum SettingsAction {
     Save,
 }
 enum CompletionAction {
+    #[cfg(target_os = "windows")]
+    Rename(u64),
     None,
     Back,
     Next,
@@ -2740,6 +2744,15 @@ fn completion_view(
                             .to_string(),
                     );
                 }
+            }
+            #[cfg(target_os = "windows")]
+            for rename in &completion.renames {
+                ui.push_id(rename.token, |ui| {
+                    ui.label(format!("{} → {}", rename.source.display(), rename.name));
+                    if ui.button("Rename original photo").clicked() {
+                        action = CompletionAction::Rename(rename.token);
+                    }
+                });
             }
             for warning in [completion.warning.as_deref(), save_error]
                 .into_iter()

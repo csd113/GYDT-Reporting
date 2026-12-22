@@ -1,3 +1,5 @@
+use std::os::windows::fs::MetadataExt as _;
+
 use winsafe::{HWND, HwndPlace, POINT, RECT, SIZE, co};
 
 // Keep normal text scaling. The Windows startup size is 75% of 1136 × 823.
@@ -62,42 +64,75 @@ fn fit_outer_rect(current: [i32; 4], work: [i32; 4]) -> Option<[i32; 4]> {
     Some([x, y, x + width, y + height])
 }
 
-/// Rename only an accepted drop, in place and without replacing an existing file.
-pub(super) fn rename_dropped_photo(
-    source: &std::path::Path,
-    title: &str,
-    photo: &super::model::PhotoCopy,
-) -> super::model::Result<String> {
-    let title = super::model::flat_text(title);
-    if title.is_empty() {
-        return Err(
-            "The sample has no submission number yet. The source was left unchanged.".into(),
-        );
-    }
-    let name = format!("{}.jpg", super::model::filename_stem(&title));
-    if source
-        .file_name()
-        .is_some_and(|current| current == name.as_str())
-    {
-        return Ok(name);
-    }
-    let current = super::archive::read_file(source, super::model::MAX_JPEG, "JPG/JPEG photo")
-        .map_err(|error| format!("Could not recheck the original before renaming: {error}"))?;
-    if current != photo.bytes()? {
-        return Err("The source changed after selection. The source was left unchanged.".into());
-    }
-    let from = source.canonicalize()?;
-    let to = from.with_file_name(&name);
-    let source_text = from.to_str().ok_or("The original path cannot be read.")?;
-    let target_text = to.to_str().ok_or("The destination path cannot be read.")?;
-    winsafe::MoveFile(source_text, target_text).map_err(|error| {
-        if matches!(error, co::ERROR::FILE_EXISTS | co::ERROR::ALREADY_EXISTS) {
-            format!("{name} already exists. Neither original was overwritten.")
-        } else {
-            format!("Windows could not rename the original to {name}: {error}. The attachment is still available for export.")
+/// A single explicit action on the receipt for a successfully saved photo.
+/// Neither the source path nor this permission survives the session.
+pub(super) struct PhotoRename {
+    pub(super) token: u64,
+    pub(super) source: std::path::PathBuf,
+    pub(super) name: String,
+    revision: u64,
+    id: uuid::Uuid,
+}
+
+impl PhotoRename {
+    pub(super) fn offered(tab: &mut super::Tab, saved: &super::Draft) -> Option<Self> {
+        if tab.origin == super::TabOrigin::Archive
+            || tab.draft.id != saved.id
+            || tab.draft.title != saved.title
+            || tab.draft.photo != saved.photo
+            || saved.photo.is_none()
+        {
+            return None;
         }
-    })?;
-    Ok(name)
+        let source = tab.dropped_source.take()?;
+        let name = format!("{}.jpg", super::model::filename_stem(&saved.title));
+        if source.file_name()? == name.as_str() {
+            return None;
+        }
+        Some(Self {
+            token: tab.token,
+            source,
+            name,
+            revision: tab.revision,
+            id: saved.id,
+        })
+    }
+
+    pub(super) fn apply(self, tab: &mut super::Tab) -> super::model::Result<()> {
+        if self.token != tab.token
+            || self.revision != tab.revision
+            || self.id != tab.draft.id
+            || self.name != format!("{}.jpg", super::model::filename_stem(&tab.draft.title))
+        {
+            return Err("The sample or photo has changed since export.".into());
+        }
+        let photo = tab.draft.photo.as_mut().ok_or("The photo was removed.")?;
+        let source = &self.source;
+        let name = self.name;
+        if source.symlink_metadata()?.file_attributes() & 0x400 != 0 {
+            return Err("Choose a regular photo file without links.".into());
+        }
+        let current = super::archive::read_file(source, super::model::MAX_JPEG, "JPG/JPEG photo")
+            .map_err(|error| format!("Cannot recheck the source photo. {error}"))?;
+        if current != photo.bytes()? {
+            return Err(
+                "The source changed after selection. The source was left unchanged.".into(),
+            );
+        }
+        let from = source.canonicalize()?;
+        let to = from.with_file_name(&name);
+        let source_text = from.to_str().ok_or("The original path cannot be read.")?;
+        let target_text = to.to_str().ok_or("The destination path cannot be read.")?;
+        winsafe::MoveFile(source_text, target_text).map_err(|error| {
+            if matches!(error, co::ERROR::FILE_EXISTS | co::ERROR::ALREADY_EXISTS) {
+                format!("{name} already exists. Neither original was overwritten.")
+            } else {
+                format!("Windows could not rename the original to {name}. {error}")
+            }
+        })?;
+        photo.name = name;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

@@ -118,11 +118,15 @@ impl Photo {
         frame.display_pixels(bytes, orientation)
     }
 
-    /// Encode the full-resolution display pixels as lossy WebP at quality 95.
+    /// Encode a JPEG as lossy WebP at quality 95. An archived WebP has
+    /// already passed validation and must retain its exact importer digest.
     ///
     /// # Errors
     /// Returns an error if the image cannot be converted within the photo limit.
     pub fn into_webp(self) -> Result<Self, ExportError> {
+        if self.format == ImageFormat::WebP {
+            return Ok(self);
+        }
         let failed = || invalid("photo", "Could not convert the photo to WebP.");
         let rgb = Self::display_pixels(&self.bytes)
             .ok_or_else(failed)?

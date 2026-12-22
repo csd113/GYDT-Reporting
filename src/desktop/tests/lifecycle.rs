@@ -436,3 +436,226 @@ fn corrections_keep_the_original_reporting_day_across_midnight() -> Result<()> {
     assert_eq!(fs::read_to_string(desktop.csv())?, table);
     Ok(())
 }
+
+fn patterned_jpeg(offset: u8) -> Result<Vec<u8>> {
+    let pixels: Vec<_> = (0_u8..=255)
+        .cycle()
+        .take(64 * 64 * 3)
+        .map(|x| x.wrapping_mul(37).wrapping_add(offset))
+        .collect();
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 97).encode(
+        &pixels,
+        64,
+        64,
+        image::ExtendedColorType::Rgb8,
+    )?;
+    Ok(jpeg)
+}
+
+impl Desktop {
+    fn drop_file(&mut self, path: &Path) {
+        self.ctx
+            .run_ui(
+                eframe::egui::RawInput {
+                    dropped_files: vec![Arc::new(super::DroppedPath(path.to_owned()))],
+                    ..Default::default()
+                },
+                |ui| self.app.dropped(ui.ctx()),
+            )
+            .textures_delta
+            .clear();
+    }
+
+    fn reopen(&mut self) {
+        self.app.tabs.clear();
+        self.app.open_zip(&self.ctx, &self.file("zip"));
+        assert_eq!(self.app.tabs.len(), 1);
+        assert!(self.app.dialog.is_none());
+    }
+}
+
+#[test]
+fn photo_webp_reopen_reuses_bytes_and_replacements_change_identity() -> Result<()> {
+    use crate::desktop::{archive, model::PhotoCopy};
+
+    let mut desktop = Desktop::new()?;
+    let photo = PhotoCopy::new("source.jpg", "jpg", &patterned_jpeg(1)?);
+    desktop.edit(|draft| draft.photo = Some(photo))?;
+    desktop.app.book.settings.use_webp = true;
+    desktop.export(Mode::Combined)?;
+    let path = desktop.file("zip");
+    let first = fs::read(&path)?;
+    let id = desktop.draft()?.id;
+    let archived = archive::reopen(&path, &desktop.app.profile)?;
+    let image = archived.photo.ok_or("Missing WebP")?;
+    assert_eq!(image.extension, "webp");
+    let bytes = image.bytes()?;
+    let hash = digest(&bytes);
+
+    for enabled in [true, false] {
+        desktop.reopen();
+        desktop.app.book.settings.use_webp = enabled;
+        desktop.export(Mode::WordPress)?;
+        let regenerated = fs::read(&path)?;
+        assert!(archive::same_result(first.clone(), &regenerated)?);
+        let result = archive::reopen(&path, &desktop.app.profile)?;
+        assert_eq!(result.id, id);
+        let next = result.photo.ok_or("Missing re-exported photo")?.bytes()?;
+        assert_eq!(digest(&next), hash);
+        assert_eq!(next, bytes);
+        desktop.reopen();
+        desktop.export(Mode::Combined)?;
+        assert_eq!(fs::read(&path)?, regenerated);
+    }
+    let replacement = PhotoCopy::new("replacement.jpg", "jpg", &patterned_jpeg(90)?);
+    desktop.app.set_photo(&desktop.ctx, 0, Some(replacement));
+    desktop.app.book.settings.use_webp = true;
+    desktop.export(Mode::Combined)?;
+    assert!(!archive::same_result(first, &fs::read(&path)?)?);
+    let changed = archive::reopen(&path, &desktop.app.profile)?;
+    assert_eq!(changed.id, id);
+    assert_ne!(
+        digest(&changed.photo.ok_or("Missing replacement")?.bytes()?),
+        hash
+    );
+    Ok(())
+}
+
+#[test]
+fn photo_drop_discard_reuse_and_failed_export_keep_both_sources() -> Result<()> {
+    let mut desktop = Desktop::new()?;
+    let a = desktop.root.path().join("first.JPG");
+    let b = desktop.root.path().join("second.jpeg");
+    let first = patterned_jpeg(5)?;
+    let second = patterned_jpeg(67)?;
+    fs::write(&a, &first)?;
+    fs::write(&b, &second)?;
+    desktop.app.set_photo(&desktop.ctx, 0, None);
+    desktop.drop_file(&a);
+    let proposed = desktop.draft()?.title.clone();
+    let target = desktop.root.path().join(format!("{proposed}.jpg"));
+    assert!(!target.exists());
+    desktop.app.discard_tab(
+        &desktop.ctx,
+        desktop.app.active_token().ok_or("Missing tab")?,
+    );
+    desktop.app.create_tab(&desktop.ctx, false)?;
+    assert_eq!(desktop.draft()?.title, proposed);
+    super::fill_numbered_sample(&mut desktop.app, 0)?;
+    desktop.app.set_photo(&desktop.ctx, 0, None);
+    desktop.drop_file(&b);
+    desktop.drop_file(&a);
+    assert!(matches!(
+        desktop.app.dialog.take(),
+        Some(Dialog::ReplacePhoto(..))
+    ));
+    assert_eq!(
+        desktop
+            .draft()?
+            .photo
+            .as_ref()
+            .ok_or("No attachment")?
+            .bytes()?,
+        second
+    );
+
+    desktop.edit(|draft| {
+        draft.title = "Renumbered".into();
+        draft.suggested_title = None;
+        draft.site = crate::desktop::Site::ExampleWest;
+    })?;
+    let final_name = desktop.root.path().join("Renumbered.jpg");
+    desktop.app.export_active(&desktop.ctx);
+    desktop.poll()?;
+    assert!(matches!(
+        desktop.app.dialog.take(),
+        Some(Dialog::Notice(..))
+    ));
+    assert!(desktop.app.completion.is_none());
+    assert_eq!(fs::read(&a)?, first);
+    assert_eq!(fs::read(&b)?, second);
+    assert!(!target.exists() && !final_name.exists());
+
+    desktop.app.book.settings.attach_opus = false;
+    desktop.export(Mode::WordPress)?;
+    let saved = members(&desktop.folder.join("Renumbered.zip"))?;
+    assert!(saved.contains(&("Renumbered.jpg".into(), second.clone())));
+    assert_eq!(fs::read(&b)?, second);
+    assert!(!target.exists() && !final_name.exists());
+    #[cfg(target_os = "windows")]
+    {
+        let rename = desktop
+            .app
+            .completion
+            .as_ref()
+            .and_then(|done| done.renames.first())
+            .ok_or("Missing explicit rename option")?;
+        assert_eq!(rename.source, b);
+        assert_eq!(rename.name, "Renumbered.jpg");
+        desktop.app.rename_source(rename.token);
+        assert!(!b.exists());
+        assert_eq!(fs::read(final_name)?, second);
+    }
+    assert_eq!(fs::read(a)?, first);
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn photo_rename_rechecks_source_and_never_overwrites_an_occupied_name() -> Result<()> {
+    let mut desktop = Desktop::new()?;
+    let camera = desktop.root.path().join("camera.jpeg");
+    let target = desktop
+        .root
+        .path()
+        .join(format!("{}.jpg", desktop.draft()?.title));
+    let bytes = patterned_jpeg(11)?;
+    let other = patterned_jpeg(64)?;
+    let token = desktop.app.active_token().ok_or("Missing tab")?;
+    for changed in [false, true] {
+        desktop.app.set_photo(&desktop.ctx, 0, None);
+        fs::write(&camera, &bytes)?;
+        desktop.drop_file(&camera);
+        desktop.export(Mode::WordPress)?;
+        if changed {
+            fs::write(&camera, &other)?;
+        } else {
+            fs::write(&target, &other)?;
+        }
+        desktop.app.rename_source(token);
+        assert!(matches!(
+            desktop.app.dialog.take(),
+            Some(Dialog::Notice("Original photo unchanged", _))
+        ));
+        assert_eq!(
+            desktop
+                .draft()?
+                .photo
+                .as_ref()
+                .ok_or("Missing photo")?
+                .bytes()?,
+            bytes
+        );
+        if changed {
+            assert_eq!(fs::read(&camera)?, other);
+            assert!(!target.exists());
+        } else {
+            assert_eq!(fs::read(&camera)?, bytes);
+            assert_eq!(fs::read(&target)?, other);
+            fs::rename(&target, desktop.root.path().join("retained.jpg"))?;
+        }
+    }
+    desktop.app.set_photo(&desktop.ctx, 0, None);
+    desktop.app.add_photo(&desktop.ctx, &camera, false);
+    desktop.export(Mode::WordPress)?;
+    assert!(
+        desktop
+            .app
+            .completion
+            .as_ref()
+            .is_some_and(|done| done.renames.is_empty())
+    );
+    assert_eq!(fs::read(&camera)?, other);
+    Ok(())
+}

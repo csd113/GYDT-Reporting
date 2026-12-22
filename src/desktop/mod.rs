@@ -112,6 +112,8 @@ struct Tab {
     missing: bool,
     changed: Option<Instant>,
     thumbnail: Option<egui::TextureHandle>,
+    #[cfg(target_os = "windows")]
+    dropped_source: Option<PathBuf>,
     contact_source: Option<ContactSource>,
 }
 
@@ -153,6 +155,8 @@ impl Tab {
             missing: false,
             changed: None,
             thumbnail,
+            #[cfg(target_os = "windows")]
+            dropped_source: None,
             contact_source: None,
         }
     }
@@ -225,6 +229,8 @@ struct Completion {
     folder: PathBuf,
     files: Vec<PathBuf>,
     warning: Option<String>,
+    #[cfg(target_os = "windows")]
+    renames: Vec<windows::PhotoRename>,
 }
 
 struct SettingsPane {
@@ -969,26 +975,39 @@ impl App {
 
     fn finish_photo(&mut self, ctx: &Context, index: usize, pending: PendingPhoto) {
         self.dialog = None;
+        self.set_photo(ctx, index, Some(pending.copy));
         #[cfg(target_os = "windows")]
-        let mut photo = pending.copy;
-        #[cfg(not(target_os = "windows"))]
-        let photo = pending.copy;
-        #[cfg(target_os = "windows")]
-        if let Some(source) = pending.rename_from
-            && let Some(tab) = self.tabs.get(index)
-        {
-            match windows::rename_dropped_photo(&source, &tab.draft.title, &photo) {
-                Ok(name) => photo.name = name,
-                Err(error) => {
-                    self.notice("Photo attached; original not renamed", error.to_string());
-                }
-            }
+        if let Some(tab) = self.tabs.get_mut(index) {
+            tab.dropped_source = pending.rename_from;
         }
-        self.set_photo(ctx, index, Some(photo));
+    }
+
+    #[cfg(target_os = "windows")]
+    fn rename_source(&mut self, token: u64) {
+        let Some(completion) = &mut self.completion else {
+            return;
+        };
+        let Some(index) = completion
+            .renames
+            .iter()
+            .position(|rename| rename.token == token)
+        else {
+            return;
+        };
+        let rename = completion.renames.remove(index);
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.token == token)
+            && let Err(error) = rename.apply(tab)
+        {
+            self.notice("Original photo unchanged", error.to_string());
+        }
     }
 
     fn set_photo(&mut self, ctx: &Context, index: usize, photo: Option<PhotoCopy>) {
         if let Some(tab) = self.tabs.get_mut(index) {
+            #[cfg(target_os = "windows")]
+            {
+                tab.dropped_source = None;
+            }
             tab.thumbnail = photo.as_ref().and_then(|image| ui::thumbnail(ctx, image));
             tab.draft.photo = photo;
             tab.edit();
@@ -1493,6 +1512,8 @@ impl App {
     }
 
     fn complete(&mut self, job: &Job, plan: &Plan, files: Vec<PathBuf>, warning: Option<String>) {
+        #[cfg(target_os = "windows")]
+        let mut renames = Vec::new();
         for ((token, revision), draft) in job.targets().zip(plan.drafts()) {
             self.book.add_history(draft);
             let already_saved = self.records.iter().any(|record| record.id == draft.id);
@@ -1500,6 +1521,12 @@ impl App {
                 tab.last_export = Some(revision);
                 if tab.revision != revision {
                     continue;
+                }
+                #[cfg(target_os = "windows")]
+                if job.selection.mode != export::Mode::Bccsu
+                    && let Some(rename) = windows::PhotoRename::offered(tab, draft)
+                {
+                    renames.push(rename);
                 }
                 tab.draft.exported = true;
                 if plan.daily.is_some() && tab.origin == TabOrigin::Archive {
@@ -1525,6 +1552,8 @@ impl App {
             folder: plan.folder().to_owned(),
             files,
             warning,
+            #[cfg(target_os = "windows")]
+            renames,
         });
     }
 }
