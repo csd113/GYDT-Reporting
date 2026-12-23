@@ -201,6 +201,49 @@ impl Desktop {
 }
 
 #[test]
+fn same_visit_copies_only_the_active_mail_in_default_and_new_visit_resets_it() -> Result<()> {
+    let mut desktop = Desktop::new()?;
+    let day = desktop.day.to_string();
+    desktop.edit(|draft| {
+        draft.analysis_date = day;
+        draft.intake.mail_in = true;
+        draft.intake.flag_for_review = true;
+        draft.intake.confirmatory_lab = Lab::Das;
+    })?;
+    let first = desktop.draft()?.clone();
+    for _ in 0..2 {
+        desktop.app.create_tab(&desktop.ctx, true)?;
+        let index = desktop.app.active.ok_or("Missing linked sample")?;
+        assert_eq!(desktop.app.contact_source_index(index), Some(0));
+        let tab = desktop.app.tabs.get(index).ok_or("Missing linked tab")?;
+        assert!(tab.draft.intake.mail_in);
+        assert_eq!(tab.draft.visit, first.visit);
+        assert_ne!(tab.draft.id, first.id);
+        assert!(!tab.draft.intake.flag_for_review && !tab.draft.saved_for_confirmatory());
+        assert!(tab.draft.address.is_empty() && tab.draft.photo.is_none());
+        assert!(tab.close_warning().is_none());
+    }
+
+    // A linked sample can change its own answer independently of the first.
+    desktop.edit(|draft| draft.intake.mail_in = false)?;
+    desktop.app.create_tab(&desktop.ctx, true)?;
+    assert!(!desktop.draft()?.intake.mail_in);
+    let [primary, linked, ..] = desktop.app.tabs.as_slice() else {
+        return Err("Missing earlier samples".into());
+    };
+    assert!(primary.draft.intake.mail_in && linked.draft.intake.mail_in);
+    desktop.app.select_tab(&desktop.ctx, 1);
+    desktop.app.create_tab(&desktop.ctx, false)?;
+    let new_visit = desktop.app.tabs.last().ok_or("Missing new visit")?;
+    assert!(!new_visit.draft.intake.mail_in && new_visit.contact_source.is_none());
+    assert_ne!(new_visit.draft.visit, first.visit);
+    desktop.edit(|draft| "New visit".clone_into(&mut draft.notes))?;
+    desktop.app.create_tab(&desktop.ctx, true)?;
+    assert!(!desktop.draft()?.intake.mail_in);
+    Ok(())
+}
+
+#[test]
 fn daily_only_number_is_reserved_on_selection_and_before_opus() -> Result<()> {
     let mut desktop = Desktop::new()?;
     let other = desktop.root.path().join("empty");

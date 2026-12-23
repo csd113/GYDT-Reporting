@@ -32,8 +32,10 @@ Upgrade the importer before using WebP or automatic Expected matching.
 ## Export a sample
 
 Use **+** for a new sample or **New sample in this visit** to share the visit
-and contact. Choose the testing site under **Collection location** and where
-the sample was bought under **Purchase city**. Select **Mail-in** if applicable.
+and contact. A sample in the same visit starts with the current tab’s
+**Mail-in** or **At location** selection. You can change it independently.
+Each new visit starts **At location**. Choose the testing site under
+**Collection location** and where the sample was bought under **Purchase city**.
 Enter a substance for every partly filled result row or clear the row.
 
 | Destination beside Export | Files saved |

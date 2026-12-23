@@ -171,10 +171,16 @@ impl Tab {
         self.schedule_save();
     }
 
+    fn has_entry_data(&self) -> bool {
+        // An inherited Mail-in default alone doesn't start a new sample.
+        (self.origin != TabOrigin::SameVisit || self.revision != 0) && self.draft.has_entry_data()
+    }
+
     fn close_warning(&self) -> Option<CloseWarning> {
         match self.saved.revision {
-            None => (self.revision != 0 || self.draft.has_entry_data())
-                .then_some(CloseWarning::NeverExported),
+            None => {
+                (self.revision != 0 || self.has_entry_data()).then_some(CloseWarning::NeverExported)
+            }
             Some(revision) if revision != self.revision => Some(CloseWarning::Changed),
             Some(_) => self.saved.omissions(&self.draft).map(CloseWarning::Omitted),
         }
@@ -182,7 +188,7 @@ impl Tab {
 
     fn schedule_save(&mut self) {
         let save = match self.origin {
-            TabOrigin::Proposed | TabOrigin::SameVisit => self.draft.has_entry_data(),
+            TabOrigin::Proposed | TabOrigin::SameVisit => self.has_entry_data(),
             TabOrigin::Recorded => true,
             TabOrigin::Archive => false,
         };
@@ -444,24 +450,25 @@ impl App {
         sources.next().is_none().then_some(source)
     }
 
-    fn active_intake(&self, day: Date) -> Option<ContactSource> {
+    fn active_intake(&self, day: Date) -> Option<(ContactSource, &Draft)> {
         let index = self.active?;
         let tab = self.tabs.get(index)?;
         let visit = VisitKey::of(&tab.draft)?;
         if tab.origin == TabOrigin::Archive || visit.day != day {
             return None;
         }
-        if let Some(link) = tab.contact_source {
+        let source = if let Some(link) = tab.contact_source {
             let _ = self.contact_source_index(index)?;
-            Some(link)
+            link
         } else if !tab.origin.is_provisional() {
-            Some(ContactSource {
+            ContactSource {
                 id: tab.draft.id,
                 visit,
-            })
+            }
         } else {
-            None
-        }
+            return None;
+        };
+        Some((source, &tab.draft))
     }
 
     fn export_drafts(
@@ -487,11 +494,12 @@ impl App {
         let day = analysis_day()?;
         self.rescan();
         let (mut draft, origin, source) = if same_visit {
-            let source = self
+            let (source, active) = self
                 .active_intake(day)
                 .ok_or("Open a started sample from today's intake first.")?;
             let mut draft = Draft::fresh(source.visit.site, day)?;
             draft.visit = source.visit.visit.to_string();
+            draft.intake.mail_in = active.intake.mail_in;
             (draft, TabOrigin::SameVisit, Some(source))
         } else {
             let site = self.book.settings.site;
@@ -532,8 +540,7 @@ impl App {
             };
             if tab.draft.exported
                 || tab.draft.suggested_title.as_deref() != Some(&tab.draft.title)
-                || (!tab.draft.title.is_empty()
-                    && (tab.revision != 0 || tab.draft.has_entry_data()))
+                || (!tab.draft.title.is_empty() && (tab.revision != 0 || tab.has_entry_data()))
             {
                 continue;
             }
