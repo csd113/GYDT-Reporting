@@ -450,18 +450,17 @@ impl Plan {
 pub(super) fn batch_recipient<'a>(
     drafts: impl IntoIterator<Item = &'a Draft>,
 ) -> std::result::Result<Option<(Channel, &'a str)>, &'static str> {
-    let mut recipient = None;
-    for draft in drafts {
+    // Linked contacts are already resolved. A missing recipient on any
+    // remaining sample must never opt it into another sample's draft.
+    let mut recipients = drafts.into_iter().map(|draft| {
         let address = draft.address.trim();
-        if draft.channel == Channel::None || address.is_empty() {
-            continue;
-        }
-        let candidate = (draft.channel, address);
-        if *recipient.get_or_insert(candidate) != candidate {
-            return Err(
-                "Selected samples have different contact details. Select Skip client draft or export the samples separately.",
-            );
-        }
+        (draft.channel != Channel::None && !address.is_empty()).then_some((draft.channel, address))
+    });
+    let recipient = recipients.next().flatten();
+    if recipients.any(|other| other != recipient) {
+        return Err(
+            "A shared draft needs the same contact method and address on every sample. Select Skip client draft or export the samples separately.",
+        );
     }
     Ok(recipient)
 }

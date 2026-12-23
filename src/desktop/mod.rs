@@ -141,6 +141,12 @@ struct ContactSource {
     visit: VisitKey,
 }
 
+struct VisitDefaults<'a> {
+    source: ContactSource,
+    mail_in: bool,
+    purchase_city: Option<&'a str>,
+}
+
 impl Tab {
     fn new(ctx: &Context, token: u64, draft: Draft, origin: TabOrigin) -> Self {
         let thumbnail = draft
@@ -152,6 +158,8 @@ impl Tab {
             revision: 0,
             saved: if origin == TabOrigin::Archive || draft.exported {
                 saved::Saved::reopened(&draft)
+            } else if origin.is_provisional() {
+                saved::Saved::started(&draft, origin == TabOrigin::SameVisit)
             } else {
                 saved::Saved::default()
             },
@@ -172,16 +180,23 @@ impl Tab {
     }
 
     fn has_entry_data(&self) -> bool {
-        // An inherited Mail-in default alone doesn't start a new sample.
+        // Inherited visit defaults alone don't start a new sample.
         (self.origin != TabOrigin::SameVisit || self.revision != 0) && self.draft.has_entry_data()
     }
 
     fn close_warning(&self) -> Option<CloseWarning> {
+        let reverted = || {
+            self.saved
+                .matches_form(&self.draft, self.contact_source.is_some())
+        };
         match self.saved.revision {
-            None => {
-                (self.revision != 0 || self.has_entry_data()).then_some(CloseWarning::NeverExported)
+            None if self.revision == 0 => {
+                self.has_entry_data().then_some(CloseWarning::NeverExported)
             }
-            Some(revision) if revision != self.revision => Some(CloseWarning::Changed),
+            None => (!reverted()).then_some(CloseWarning::NeverExported),
+            Some(revision) if revision != self.revision && !reverted() => {
+                Some(CloseWarning::Changed)
+            }
             Some(_) => self.saved.omissions(&self.draft).map(CloseWarning::Omitted),
         }
     }
@@ -450,25 +465,28 @@ impl App {
         sources.next().is_none().then_some(source)
     }
 
-    fn active_intake(&self, day: Date) -> Option<(ContactSource, &Draft)> {
+    fn active_intake(&self, day: Date) -> Option<VisitDefaults<'_>> {
         let index = self.active?;
         let tab = self.tabs.get(index)?;
         let visit = VisitKey::of(&tab.draft)?;
         if tab.origin == TabOrigin::Archive || visit.day != day {
             return None;
         }
-        let source = if let Some(link) = tab.contact_source {
-            let _ = self.contact_source_index(index)?;
-            link
+        let first = if tab.contact_source.is_some() {
+            self.tabs.get(self.contact_source_index(index)?)?
         } else if !tab.origin.is_provisional() {
-            ContactSource {
-                id: tab.draft.id,
-                visit,
-            }
+            tab
         } else {
             return None;
         };
-        Some((source, &tab.draft))
+        Some(VisitDefaults {
+            source: ContactSource {
+                id: first.draft.id,
+                visit,
+            },
+            mail_in: tab.draft.intake.mail_in,
+            purchase_city: first.draft.purchase_city.as_deref(),
+        })
     }
 
     fn export_drafts(
@@ -494,13 +512,14 @@ impl App {
         let day = analysis_day()?;
         self.rescan();
         let (mut draft, origin, source) = if same_visit {
-            let (source, active) = self
+            let defaults = self
                 .active_intake(day)
                 .ok_or("Open a started sample from today's intake first.")?;
-            let mut draft = Draft::fresh(source.visit.site, day)?;
-            draft.visit = source.visit.visit.to_string();
-            draft.intake.mail_in = active.intake.mail_in;
-            (draft, TabOrigin::SameVisit, Some(source))
+            let mut draft = Draft::fresh(defaults.source.visit.site, day)?;
+            draft.visit = defaults.source.visit.visit.to_string();
+            draft.intake.mail_in = defaults.mail_in;
+            draft.purchase_city = defaults.purchase_city.map(str::to_owned);
+            (draft, TabOrigin::SameVisit, Some(defaults.source))
         } else {
             let site = self.book.settings.site;
             let mut draft = Draft::fresh(site, day)?;
@@ -1517,8 +1536,7 @@ impl App {
             Event::Written(_, plan, Err(error)) => {
                 let mut message = export::write_error(&error);
                 for draft in plan.published_drafts(export::written_before_error(&error)) {
-                    self.book.add_history(draft);
-                    self.history_pending = true;
+                    self.record_incomplete_write(draft);
                 }
                 if self.history_pending
                     && let Err(error) = self.flush(true)
@@ -1538,6 +1556,15 @@ impl App {
             Event::RetryBlocked(job, plan, message) => self.retry_blocked(job, plan, &message),
             Event::Blocked(message) => self.notice("Export stopped", message),
         }
+    }
+
+    fn record_incomplete_write(&mut self, draft: &Draft) {
+        // A partial replacement may already have overwritten the previous export.
+        for tab in self.tabs.iter_mut().filter(|tab| tab.draft.id == draft.id) {
+            tab.saved.invalidate_form();
+        }
+        self.book.add_history(draft);
+        self.history_pending = true;
     }
 
     fn retry_blocked(&mut self, job: Job, mut plan: Box<Plan>, reason: &str) {
@@ -1587,8 +1614,7 @@ impl App {
             }
             Err(error) => {
                 for draft in plan.published_drafts(export::written_before_error(&error)) {
-                    self.book.add_history(draft);
-                    self.history_pending = true;
+                    self.record_incomplete_write(draft);
                 }
                 Some(export::write_error(&error))
             }
@@ -1633,9 +1659,8 @@ impl App {
         if plan.completed.any() {
             plan.completed.describe(&mut message);
             for draft in plan.drafts() {
-                self.book.add_history(draft);
+                self.record_incomplete_write(draft);
             }
-            self.history_pending = true;
             self.rescan();
         }
         if self.history_pending
@@ -1668,7 +1693,13 @@ impl App {
             if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.token == token) {
                 tab.saved
                     .capture(draft, job.selection.mode, job.selection.skip_draft);
-                tab.saved.revision = Some(revision);
+                // The worker resolves linked recipients on a copy. Compare with the
+                // local form only when it still corresponds to the completed write.
+                tab.saved.complete(
+                    revision,
+                    (tab.revision == revision).then_some(&tab.draft),
+                    tab.contact_source.is_some(),
+                );
                 if let Some(reason) = tab.close_warning() {
                     omissions.push(format!("{} · {}", tab.draft.tab_label(), reason.message()));
                 }

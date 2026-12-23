@@ -32,9 +32,11 @@ Upgrade the importer before using WebP or automatic Expected matching.
 ## Export a sample
 
 Use **+** for a new sample or **New sample in this visit** to share the visit
-and contact. A sample in the same visit starts with the current tab’s
-**Mail-in** or **At location** selection. You can change it independently.
-Each new visit starts **At location**. Choose the testing site under
+and contact. A linked sample starts with the **Purchase city** from that
+contact’s first sample and the current tab’s **Mail-in** or **At location**
+selection. You can change either on the new sample without changing earlier
+samples. A new visit starts **At location** with **Vancouver** as the
+purchase city. Choose the testing site under
 **Collection location** and where the sample was bought under **Purchase city**.
 Enter a substance for every partly filled result row or clear the row.
 
@@ -47,8 +49,11 @@ Enter a substance for every partly filled result row or clear the row.
 The app starts with **WordPress only**. Your choice applies to single samples
 and batches until you close the app. If OPUS is off and a spectrum
 is missing, **WordPress only** in the warning applies to this export once.
-For a batch, choose **+ → Export open samples…**. **Skip client draft** only
-controls messaging. Leaving contact blank has the same effect.
+For a batch, choose **+ → Export open samples…**. A shared draft requires
+the same visit, contact method and address for every selected sample.
+Linked samples use the first sample’s contact. If contact details differ
+or only some samples have a recipient, export separately or select
+**Skip client draft**. If nobody has a recipient, no draft is created.
 
 The receipt lists any unsaved entries by sample. For example, BCCSU omits
 photos and medetomidine results. Neither export keeps the lab choice, even

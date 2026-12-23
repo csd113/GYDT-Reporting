@@ -246,6 +246,64 @@ fn mixed_batch_summarizes_each_sample_and_distinguishes_the_unsaved_lab() -> Res
 }
 
 #[test]
+fn reverted_entry_closes_quietly_after_numbering_has_been_saved() -> Result<()> {
+    let mut desktop = Desktop::new()?;
+    desktop.app.tabs.clear();
+    desktop.app.create_tab(&desktop.ctx, false)?;
+    desktop.app.dialog = None;
+    desktop.edit(|draft| "TEMP".clone_into(&mut draft.code_word))?;
+    desktop.app.flush(true)?;
+    assert_eq!(desktop.warning()?, CloseWarning::NeverExported);
+    desktop.edit(|draft| draft.code_word.clear())?;
+    desktop.app.close_tab(&desktop.ctx, 0);
+    assert!(desktop.app.tabs.is_empty() && desktop.app.dialog.is_none());
+    Ok(())
+}
+
+#[test]
+fn reverted_export_still_checks_omissions_and_changed_fields() -> Result<()> {
+    let mut desktop = Desktop::new()?;
+    desktop.enable_frames();
+    desktop.edit(|draft| draft.intake.mail_in = true)?;
+    desktop.export(Mode::WordPress)?;
+    let omitted = desktop.warning()?;
+    assert!(omitted.message().contains("Mail-in"));
+    let original = desktop.draft()?.code_word.clone();
+    desktop.edit(|draft| draft.code_word.push('X'))?;
+    assert_eq!(desktop.warning()?, CloseWarning::Changed);
+    desktop.edit(|draft| draft.code_word.clone_from(&original))?;
+    assert_eq!(desktop.warning()?, omitted);
+    desktop.export(Mode::Bccsu)?;
+    desktop.edit(|draft| draft.code_word.clear())?;
+    assert_eq!(desktop.warning()?, CloseWarning::Changed);
+    desktop.edit(|draft| draft.code_word = original)?;
+    assert!(!desktop.close_requested()?);
+    desktop.edit(|draft| draft.notes.push('!'))?;
+    assert!(desktop.close_requested()?);
+    Ok(())
+}
+
+#[test]
+fn reverting_after_a_partial_replacement_cannot_restore_the_old_save() -> Result<()> {
+    let mut desktop = Desktop::new()?;
+    desktop.enable_frames();
+    desktop.export(Mode::WordPress)?;
+    let initial = fs::read(desktop.file("zip"))?;
+    let notes = desktop.draft()?.notes.clone();
+    desktop.edit(|draft| "Replaced in WordPress only".clone_into(&mut draft.notes))?;
+    fs::write(desktop.folder.join(super::bccsu::DATA), b"blocked")?;
+    assert!(desktop.export(Mode::Combined).is_err());
+    assert!(
+        matches!(&desktop.app.dialog, Some(Dialog::Partial(_, plan, _)) if plan.completed.wordpress.is_some())
+    );
+    assert_ne!(fs::read(desktop.file("zip"))?, initial);
+    desktop.click_button("Close")?;
+    desktop.edit(|draft| draft.notes = notes)?;
+    assert_eq!(desktop.warning()?, CloseWarning::Changed);
+    Ok(())
+}
+
+#[test]
 fn no_warning_for_blank_unchanged_archive_or_daily_only_without_omissions() -> Result<()> {
     let mut desktop = Desktop::new()?;
     desktop.enable_frames();

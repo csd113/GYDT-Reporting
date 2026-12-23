@@ -706,19 +706,17 @@ fn combined_contact_resolves_across_tab_orders_and_uses_the_first_title() -> Res
         (Channel::Email, "case@example.invalid", "eml"),
         (Channel::Text, "+1 604 555 0100", "txt"),
     ] {
-        let mut without = make_sample()?;
-        without.title = "Synthetic-A".into();
-        without.address.clear();
-        without.notes = "Alpha marker".into();
-        let mut with = make_sample()?;
-        with.title = "Synthetic-B".into();
-        with.channel = channel;
-        with.address = address.into();
-        with.notes = "Beta marker".into();
-        for mut drafts in [
-            [without.clone(), with.clone()],
-            [with.clone(), without.clone()],
-        ] {
+        let mut alpha = make_sample()?;
+        alpha.title = "Synthetic-A".into();
+        alpha.channel = channel;
+        alpha.address = format!(" {address} ");
+        alpha.notes = "Alpha marker".into();
+        let mut beta = make_sample()?;
+        beta.title = "Synthetic-B".into();
+        beta.channel = channel;
+        beta.address = address.into();
+        beta.notes = "Beta marker".into();
+        for mut drafts in [[alpha.clone(), beta.clone()], [beta.clone(), alpha.clone()]] {
             let folder = tempfile::tempdir()?;
             let prepared =
                 export::prepare(&all, &mut drafts, folder.path(), &[], &catalogue, None)?;
@@ -755,11 +753,11 @@ fn combined_contact_resolves_across_tab_orders_and_uses_the_first_title() -> Res
             );
         }
         let folder = tempfile::tempdir()?;
-        without.address = "conflicting@example.invalid".into();
+        alpha.address = "conflicting@example.invalid".into();
         assert!(
             export::prepare(
                 &all,
-                &mut [without.clone(), with],
+                &mut [alpha.clone(), beta.clone()],
                 folder.path(),
                 &[],
                 &catalogue,
@@ -768,19 +766,81 @@ fn combined_contact_resolves_across_tab_orders_and_uses_the_first_title() -> Res
             .is_err()
         );
         assert_eq!(fs::read_dir(folder.path())?.count(), 0);
-        without.address.clear();
-        let mut other = make_sample()?;
-        other.title = "Synthetic-B".into();
-        other.channel = Channel::None;
+        alpha.address.clear();
+        beta.channel = Channel::None;
         let wordpress_only = export::prepare(
             &all,
-            &mut [without, other],
+            &mut [alpha, beta],
             folder.path(),
             &[],
             &catalogue,
             None,
         )?;
         assert_eq!((wordpress_only.plan.write()?).written.len(), 2);
+    }
+    Ok(())
+}
+
+#[test]
+fn mixed_batch_never_adds_an_unaddressed_sample_to_a_client_draft() -> Result<()> {
+    use super::export::{self, Mode};
+
+    let profile = fixture_profile()?;
+    for (channel, address) in [
+        (Channel::Email, "first@example.invalid"),
+        (Channel::Text, "+1 604 555 0100"),
+    ] {
+        let folder = tempfile::tempdir()?;
+        let mut batch = export::Selection {
+            tabs: vec![0, 1],
+            mode: Mode::WordPress,
+            skip_draft: false,
+        };
+        let mut first = make_sample()?;
+        first.title = "Synthetic-A".into();
+        first.channel = channel;
+        first.address = address.into();
+        let mut separate = make_sample()?;
+        separate.title = "Synthetic-B".into();
+        separate.notes = "Synthetic B private".into();
+        for (method, contact) in [
+            (Channel::None, "separate@example.invalid"),
+            (Channel::None, address),
+            (Channel::None, ""),
+            (channel, "  "),
+        ] {
+            separate.channel = method;
+            contact.clone_into(&mut separate.address);
+            for mut drafts in [
+                [first.clone(), separate.clone()],
+                [separate.clone(), first.clone()],
+            ] {
+                assert!(export::batch_recipient(&drafts).is_err());
+                let Err(error) =
+                    export::prepare(&batch, &mut drafts, folder.path(), &[], &profile, None)
+                else {
+                    return Err("Prepared a mixed client draft".into());
+                };
+                assert!(error.to_string().contains("Skip client draft"));
+            }
+        }
+        assert_eq!(fs::read_dir(folder.path())?.count(), 0);
+        batch.skip_draft = true;
+        let export = export::prepare(
+            &batch,
+            &mut [first, separate],
+            folder.path(),
+            &[],
+            &profile,
+            None,
+        )?;
+        let written = export.plan.write()?.written;
+        assert_eq!(written.len(), 2);
+        assert!(
+            written
+                .iter()
+                .all(|path| path.extension().is_some_and(|ext| ext == "zip"))
+        );
     }
     Ok(())
 }

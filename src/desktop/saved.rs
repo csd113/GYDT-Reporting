@@ -5,8 +5,37 @@ use gydt_results_compiler::Lab;
 use super::{
     Draft,
     export::Mode,
-    model::{Channel, PhotoCopy, Strip, digest},
+    model::{Channel, PhotoCopy, SpectrumChoice, Strip, digest},
 };
+
+// Compare editable values only, without retaining old contact details, notes or media.
+// The archive's bytes are immutable. Its selected action and lab state are session-only.
+#[derive(Eq, PartialEq)]
+struct FormState {
+    fields: String,
+    photo: Option<String>,
+    spectrum: Option<SpectrumChoice>,
+    unknown_lab: bool,
+    linked: bool,
+}
+
+impl FormState {
+    fn capture(draft: &Draft, linked: bool) -> Option<Self> {
+        let mut fields = draft.clone();
+        fields.suggested_title = None;
+        fields.suggested_visit = None;
+        fields.visit_claims = [0; 2];
+        fields.exported = false;
+        fields.photo = None;
+        Some(Self {
+            fields: digest(&serde_json::to_vec(&fields).ok()?),
+            photo: draft.photo.as_ref().map(PhotoCopy::identity),
+            spectrum: draft.spectrum.as_ref().map(|spectrum| spectrum.choice),
+            unknown_lab: draft.unknown_lab,
+            linked,
+        })
+    }
+}
 
 #[derive(Default)]
 struct WordPress {
@@ -68,6 +97,7 @@ fn entered_contact(draft: &Draft) -> Option<(Channel, String)> {
 #[derive(Default)]
 pub(super) struct Saved {
     pub(super) revision: Option<u64>,
+    form: Option<FormState>,
     wordpress: WordPress,
     daily: [bool; 4],
     recipient: Option<(Channel, String)>,
@@ -77,10 +107,32 @@ impl Saved {
     pub(super) fn reopened(draft: &Draft) -> Self {
         Self {
             revision: Some(0),
+            form: FormState::capture(draft, false),
             wordpress: WordPress::from_draft(draft),
             daily: intake(draft),
             recipient: None,
         }
+    }
+
+    pub(super) fn started(draft: &Draft, linked: bool) -> Self {
+        Self {
+            form: FormState::capture(draft, linked),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn complete(&mut self, revision: u64, form: Option<&Draft>, linked: bool) {
+        self.revision = Some(revision);
+        self.form = form.and_then(|draft| FormState::capture(draft, linked));
+    }
+
+    pub(super) fn invalidate_form(&mut self) {
+        self.form = None;
+    }
+
+    pub(super) fn matches_form(&self, draft: &Draft, linked: bool) -> bool {
+        // A missing or unreadable comparison must keep the warning.
+        self.form.is_some() && self.form == FormState::capture(draft, linked)
     }
 
     pub(super) fn capture(&mut self, draft: &Draft, mode: Mode, skip_draft: bool) {

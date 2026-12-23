@@ -244,6 +244,72 @@ fn same_visit_copies_only_the_active_mail_in_default_and_new_visit_resets_it() -
 }
 
 #[test]
+fn same_visit_purchase_city_comes_from_the_first_contact_and_exports_independently() -> Result<()> {
+    let mut desktop = Desktop::new()?;
+    let day = desktop.day.to_string();
+    desktop.edit(|draft| {
+        draft.analysis_date = day;
+        draft.purchase_city = Some("Burnaby".into());
+    })?;
+    let site = desktop.draft()?.site;
+    for change_city in [true, false] {
+        desktop.app.create_tab(&desktop.ctx, true)?;
+        let linked = desktop.app.tabs.last().ok_or("Missing linked sample")?;
+        assert_eq!(linked.draft.purchase_city.as_deref(), Some("Burnaby"));
+        assert_eq!(linked.draft.site, site);
+        assert!(linked.close_warning().is_none());
+        desktop.edit(|draft| {
+            if change_city {
+                draft.purchase_city = Some("Richmond".into());
+            }
+            draft.expected = Some(super::Selection::Unknown);
+            draft.colour = "White".into();
+            draft.texture = "Powder".into();
+            draft.rows = vec![super::ResultRow {
+                substance: draft.expected,
+                ..Default::default()
+            }];
+        })?;
+    }
+
+    let selection = export::Selection {
+        tabs: desktop.app.tabs.iter().map(|tab| tab.token).collect(),
+        mode: Mode::WordPress,
+        skip_draft: false,
+    };
+    let mut drafts = desktop.app.export_drafts(&selection)?;
+    let prepared = export::prepare(
+        &selection,
+        &mut drafts,
+        &desktop.folder,
+        &[],
+        &desktop.app.profile,
+        None,
+    )?;
+    assert_eq!(prepared.plan.write()?.written.len(), 4);
+    assert!(desktop.file("eml").is_file());
+    for (tab, city) in desktop
+        .app
+        .tabs
+        .iter()
+        .zip(["Burnaby", "Richmond", "Burnaby"])
+    {
+        assert_eq!(tab.draft.purchase_city.as_deref(), Some(city));
+        assert_eq!(tab.draft.site, site);
+        let file = fs::File::open(desktop.folder.join(format!("{}.zip", tab.draft.title)))?;
+        let data: Value =
+            serde_json::from_reader(zip::ZipArchive::new(file)?.by_name("test_data.json")?)?;
+        assert_eq!(data.get("city").and_then(Value::as_str), Some(city));
+        assert_eq!(data.get("site").and_then(Value::as_str), Some("west"));
+    }
+
+    desktop.app.create_tab(&desktop.ctx, false)?;
+    assert!(desktop.draft()?.purchase_city.is_none());
+    assert_eq!(desktop.draft()?.address, "");
+    Ok(())
+}
+
+#[test]
 fn daily_only_number_is_reserved_on_selection_and_before_opus() -> Result<()> {
     let mut desktop = Desktop::new()?;
     let other = desktop.root.path().join("empty");
