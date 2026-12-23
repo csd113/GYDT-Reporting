@@ -99,8 +99,11 @@ expectUpdate([$only, $full], '1.2.0', null);
 expectUpdate([$full], '1.1.0', null);
 expectUpdate([$full], '1.0.8', '1.1.0');
 expectUpdate([$only], '1.1.1-dev', '1.1.1');
+$joint = releaseData('1.1.2', '1.1.2');
+expectUpdate([$joint, $only, $full], '1.1.1', '1.1.2');
+expectUpdate([$joint, $only, $full], '1.1.2', null);
 $newer = releaseData('1.1.10', '1.1.10');
-expectUpdate([releaseData('1.1.2', '1.1.2'), $newer, $only], '1.1.1', '1.1.10');
+expectUpdate([$joint, $newer, $only], '1.1.1', '1.1.10');
 expectUpdate([releaseData('2.0.0', '1.1.0', $full['assets'][2]['digest']), $only, $full], '1.1.0', '1.1.1');
 
 foreach (['draft' => true, 'prerelease' => true, 'published_at' => null, 'tag_name' => 'v1.1.10-rc1'] as $key => $value) {

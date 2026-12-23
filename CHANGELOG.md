@@ -1,5 +1,26 @@
 # Release notes
 
+## 1.1.2
+
+### Desktop app
+
+- Start with **WordPress only** and keep the chosen export destination for the session. Sample actions stay beside the tabs. Form controls and submission number sizing have been refined.
+- New samples in the same visit take the first contact sample’s purchase city and the active sample’s Mail-in setting. Each can be edited independently. A new visit starts at Vancouver and At location.
+- Shared email and text drafts require the same visit, contact method and address across all selected samples. If a recipient is missing or different, export separately or select **Skip client draft**.
+- Receipts identify answers and contact details still unsaved. Closing a tab or quitting warns about missing exports, edits and omitted fields. Restoring an unchanged form clears unnecessary warnings.
+- BCCSU-only exports reserve sample numbers. Corrections keep the original identity, day, destination and visit time. Reviewed changes are rechecked before replacement.
+- Check spectra before writing, recover verified interrupted daily batches and verify completed files before retrying an unfinished destination.
+- On Windows, review and optionally rename a dropped JPEG after saving the photo. Re-exporting an unchanged archived WebP preserves its original bytes.
+
+### WordPress importer
+
+- Updated the upload and review layout. Today’s Uploads respects result access across counts, pages and personal hiding. Clearing the list leaves other users’ views, results and media intact.
+- Flag missing collection methods as unverified until staff confirm or correct them. Existing staff corrections survive re-import.
+- Pause the queue when media cleanup is incomplete. Staff receive a recovery reference and can check again before explicitly retrying.
+- Find stable importer updates even when GitHub Latest points to a different desktop release. Verify the package before installation. **Visit plugin site** opens the GYDT Reporting repository.
+
+The Results ZIP format is unchanged. If WordPress does not offer the update, verify the importer ZIP against SHA256SUMS.txt and use **Upload Plugin → Replace current with uploaded**.
+
 ## 1.1.1 — WordPress importer only
 
 - New Test Result imports stay as drafts with no scheduled publication time.

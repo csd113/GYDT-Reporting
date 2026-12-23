@@ -19,19 +19,12 @@ keeps the existing staff-only download available on those Results only.
 
 ## Upgrade the existing importer
 
-**One-time manual upgrade for older installations.** The updaters shipped in
-v1.1.0 and v1.1.1 check GitHub Latest. They can miss a WordPress-only release
-while Latest points to the desktop app. The published
-[v1.1.1 importer](https://github.com/csd113/GYDT-Reporting/releases/tag/v1.1.1)
-fixes immediate publishing but still has the old updater. A site cannot use
-the new discovery logic until it receives a plugin that contains it.
-The development build still identifies as v1.1.1. Changed code must ship
-under a distinct, higher version before it can be offered as an upgrade.
+Version 1.1.2 includes the new release discovery logic. Older updaters in
+v1.1.0 and v1.1.1 check GitHub Latest and can miss importer-only releases.
+If WordPress does not offer the update, use the manual upgrade below.
 
-1. Choose the intended stable release on the
-   [releases page](https://github.com/csd113/GYDT-Reporting/releases).
-   For the discovery fix, wait for a newer release that includes it. Download
-   its production importer ZIP and `SHA256SUMS.txt` from the same tag.
+1. Download the production importer ZIP and `SHA256SUMS.txt` from the same
+   [stable release](https://github.com/csd113/GYDT-Reporting/releases).
 2. Verify the exact ZIP filename and SHA-256 against its manifest entry.
    For a WordPress-only release, run `shasum -a 256 -c SHA256SUMS.txt` in
    the directory containing the two files. For a full release, run
@@ -57,7 +50,7 @@ and version before handing the ZIP to WordPress. Conflicting evidence blocks
 the update. This does not enable automatic updates. If GitHub is unavailable
 or blocked, imports continue and the verified manual route remains available.
 
-## Importer 1.1.0
+## Importer 1.1.2
 
 The importer uses the established Results ZIP and existing Expected field.
 It matches catalogue IDs in detected results and accepts JPEG or WebP on
@@ -114,8 +107,8 @@ The builder verifies the exact release checksum, applies the reviewed patches
 in order, and writes a new ZIP. It does not publish or install anything.
 
 ```sh
-./wordpress/build-production-plugin.sh /path/to/GYDT-Sample-Results-Importer-v1.0.2.zip /path/to/GYDT-Sample-Results-Importer-v1.1.1.zip
-./wordpress/tests/check-production-plugin.sh /path/to/GYDT-Sample-Results-Importer-v1.1.1.zip
+./wordpress/build-production-plugin.sh /path/to/GYDT-Sample-Results-Importer-v1.0.2.zip /path/to/GYDT-Sample-Results-Importer-v1.1.2.zip
+./wordpress/tests/check-production-plugin.sh /path/to/GYDT-Sample-Results-Importer-v1.1.2.zip
 ```
 
 The package check uses PHP CLI with GD, mysqli and zlib, Node.js and Python 3.

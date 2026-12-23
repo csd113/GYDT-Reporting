@@ -1,6 +1,8 @@
 name: Desktop validation
 
 on:
+  # Manual release packaging uses Intel macOS to cross-compile the ARM64 app.
+  workflow_dispatch:
   push:
     branches: [main, '[0-9]+.[0-9]+.[0-9]+-dev']
   pull_request:
@@ -18,47 +20,81 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup show active-toolchain
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
-      - run: cargo test --locked
-      - run: cargo test --locked --all-features
+      - if: github.event_name != 'workflow_dispatch'
+        run: cargo fmt --all -- --check
+      - if: github.event_name != 'workflow_dispatch'
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - if: github.event_name != 'workflow_dispatch'
+        run: cargo test --locked
+      - if: github.event_name != 'workflow_dispatch'
+        run: cargo test --locked --all-features
       - name: Build the profile-required Windows x64 ZIP
         shell: pwsh
-        run: ./windows/build-app.ps1 (Join-Path $env:RUNNER_TEMP 'GYDT-Sample-Reporting-v1.1.0-windows-x64.zip')
+        run: ./windows/build-app.ps1 (Join-Path $env:RUNNER_TEMP 'GYDT-Sample-Reporting-v1.1.2-windows-x64.zip')
       - name: Verify the app ZIP and embedded camera executable
         shell: pwsh
-        run: python -B -c "import sys; from pathlib import Path; sys.path.insert(0, 'scripts'); from release_preflight import check_zip; check_zip(Path(sys.argv[1]), 1, '1.1.0')" (Join-Path $env:RUNNER_TEMP 'GYDT-Sample-Reporting-v1.1.0-windows-x64.zip')
+        run: python -B -c "import sys; from pathlib import Path; sys.path.insert(0, 'scripts'); from release_preflight import check_zip; check_zip(Path(sys.argv[1]), 1, '1.1.2')" (Join-Path $env:RUNNER_TEMP 'GYDT-Sample-Reporting-v1.1.2-windows-x64.zip')
 
       - name: Retain the verified windows-x64 ZIP
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gydt-windows-x64
-          path: ${{ runner.temp }}/GYDT-Sample-Reporting-v1.1.0-windows-x64.zip
+          path: ${{ runner.temp }}/GYDT-Sample-Reporting-v1.1.2-windows-x64.zip
           if-no-files-found: error
           retention-days: 7
+      - name: Launch the packaged Windows app
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          $folder = Join-Path $env:RUNNER_TEMP 'launch'
+          Expand-Archive -LiteralPath (Join-Path $env:RUNNER_TEMP 'GYDT-Sample-Reporting-v1.1.2-windows-x64.zip') -DestinationPath $folder
+          $app = Start-Process -FilePath (Join-Path $folder 'GYDT Sample Reporting.exe') -PassThru
+          try {
+            Start-Sleep -Seconds 8
+            $app.Refresh()
+            if ($app.HasExited -or !$app.Responding -or $app.MainWindowTitle -ne 'GYDT Sample Reporting') {
+              throw 'No responsive GYDT window'
+            }
+            Add-Type -Namespace Native -Name Window -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)] public static extern int GetClassName(System.IntPtr hwnd, System.Text.StringBuilder name, int limit);'
+            $name = [Text.StringBuilder]::new(256)
+            if (![Native.Window]::GetClassName($app.MainWindowHandle, $name, 256) -or $name.ToString() -eq '#32770') {
+              throw 'Could not verify the app window or found an error dialog'
+            }
+            Write-Output $name.ToString()
+          } finally {
+            if (!$app.HasExited) { $app.Kill() }
+          }
 
   macos:
-    runs-on: macos-26
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: rustup show active-toolchain
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
-      - run: cargo test --locked
-      - run: cargo test --locked --all-features
+      - if: github.event_name != 'workflow_dispatch'
+        run: cargo fmt --all -- --check
+      - if: github.event_name != 'workflow_dispatch'
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - if: github.event_name != 'workflow_dispatch'
+        run: cargo test --locked
+      - if: github.event_name != 'workflow_dispatch'
+        run: cargo test --locked --all-features
+      - if: github.event_name == 'workflow_dispatch'
+        run: |
+          test "$(uname -m)" = x86_64
+          rustup target add aarch64-apple-darwin
       - name: Build the profile-required Apple Silicon ZIP
-        run: ./macos/build-app.sh "$RUNNER_TEMP/GYDT-Sample-Reporting-v1.1.0-macos-arm64.zip"
+        run: ./macos/build-app.sh "$RUNNER_TEMP/GYDT-Sample-Reporting-v1.1.2-macos-arm64.zip"
       - name: Verify the Apple Silicon app ZIP
-        run: python3 -B -c "import sys; from pathlib import Path; sys.path.insert(0, 'scripts'); from release_preflight import check_zip; check_zip(Path(sys.argv[1]), 0, '1.1.0')" "$RUNNER_TEMP/GYDT-Sample-Reporting-v1.1.0-macos-arm64.zip"
+        run: python3 -B -c "import sys; from pathlib import Path; sys.path.insert(0, 'scripts'); from release_preflight import check_zip; check_zip(Path(sys.argv[1]), 0, '1.1.2')" "$RUNNER_TEMP/GYDT-Sample-Reporting-v1.1.2-macos-arm64.zip"
 
       - name: Retain the verified macos-arm64 ZIP
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gydt-macos-arm64
-          path: ${{ runner.temp }}/GYDT-Sample-Reporting-v1.1.0-macos-arm64.zip
+          path: ${{ runner.temp }}/GYDT-Sample-Reporting-v1.1.2-macos-arm64.zip
           if-no-files-found: error
           retention-days: 7
 
@@ -69,7 +105,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: python3 -B scripts/test_release_preflight.py
+      - if: github.event_name != 'workflow_dispatch'
+        run: python3 -B scripts/test_release_preflight.py
       - name: Verify PHP CLI with GD and mysqli
         run: |
           if ! php -r 'exit(extension_loaded("gd") && extension_loaded("mysqli") ? 0 : 1);'; then
@@ -78,6 +115,7 @@ jobs:
           fi
           php -r 'exit(extension_loaded("gd") && extension_loaded("mysqli") ? 0 : 1);'
       - name: Verify and test the unchanged released v1.0.7 importer
+        if: github.event_name != 'workflow_dispatch'
         run: |
           name=GYDT-Sample-Results-Importer-v1.0.7.zip
           curl --fail --silent --show-error --location \
@@ -86,19 +124,25 @@ jobs:
           python3 -B -c "import sys; from pathlib import Path; sys.path.insert(0, 'scripts'); from release_preflight import check_asset; check_asset(Path(sys.argv[1]), 2, 'v1.0.8')" "$RUNNER_TEMP/$name"
           ./wordpress/tests/check-production-plugin.sh "$RUNNER_TEMP/$name"
 
-      - name: Rebuild and exercise the 1.1.1 importer
+      - name: Rebuild and exercise the 1.1.2 importer
         run: |
           base=GYDT-Sample-Results-Importer-v1.0.2.zip
           curl --fail --silent --show-error --location \
             "https://github.com/csd113/GYDT-Reporting/releases/download/v1.0.2/$base" \
             --output "$RUNNER_TEMP/$base"
-          ./wordpress/build-production-plugin.sh "$RUNNER_TEMP/$base" "$RUNNER_TEMP/GYDT-Sample-Results-Importer-v1.1.1.zip"
-          ./wordpress/tests/check-production-plugin.sh "$RUNNER_TEMP/GYDT-Sample-Results-Importer-v1.1.1.zip"
+          ./wordpress/build-production-plugin.sh "$RUNNER_TEMP/$base" "$RUNNER_TEMP/GYDT-Sample-Results-Importer-v1.1.2.zip"
+      - if: github.event_name != 'workflow_dispatch'
+        run: ./wordpress/tests/check-production-plugin.sh "$RUNNER_TEMP/GYDT-Sample-Results-Importer-v1.1.2.zip"
+      - name: Verify release update discovery
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          unzip -q "$RUNNER_TEMP/GYDT-Sample-Results-Importer-v1.1.2.zip" -d "$RUNNER_TEMP/plugin"
+          php wordpress/tests/check-updater.php "$RUNNER_TEMP/plugin/gydt-sample-results-importer"
 
       - name: Retain the verified production-importer ZIP
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gydt-production-importer
-          path: ${{ runner.temp }}/GYDT-Sample-Results-Importer-v1.1.1.zip
+          path: ${{ runner.temp }}/GYDT-Sample-Results-Importer-v1.1.2.zip
           if-no-files-found: error
           retention-days: 7
