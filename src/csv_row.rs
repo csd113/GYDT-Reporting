@@ -74,7 +74,7 @@ impl Payload<'_> {
             yes(report.intake.alert_recommended).into(),
             yes(report.technician_witness_disposal).into(),
             yes(report.saved_for_confirmatory).into(),
-            String::new(), // Lab remains local to the form and WordPress.
+            String::new(), // Only the flag is exported. The lab stays in the form.
             yes(report.intake.flag_for_review).into(),
             adverse.into(),
             String::new(), // Adverse event categories are pending.

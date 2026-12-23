@@ -31,7 +31,7 @@ impl Resume {
     }
 }
 
-/// Keep the durable input on a failed or no-clobber rename. TempPath's
+/// Keep the durable input on a failed or no-clobber rename. `TempPath`'s
 /// default cleanup would otherwise discard the only remaining copy.
 fn install(source: PathBuf, target: &Path, replace: bool) -> Result<()> {
     let mut staged = TempPath::try_from_path(source)?;

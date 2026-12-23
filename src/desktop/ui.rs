@@ -8,7 +8,7 @@ use eframe::egui::{
 use gydt_results_compiler::{Catalogue, Profile, live_textures};
 
 use super::{
-    APP_NAME, App, CloseWarning, Completion, Dialog, DiscardTab, SettingsPane, Tab, TabOrigin,
+    APP_NAME, App, Completion, Dialog, DiscardTab, Quit, SettingsPane, Tab, TabOrigin,
     export::{self, Selection as ExportSelection},
     model::{
         COLOURS, Channel, Draft, PhotoCopy, Result, ResultRow, SHAPES, Selection, Site,
@@ -250,6 +250,9 @@ impl App {
         let ctx = ui.ctx().clone();
         background(ui);
         ui.spacing_mut().item_spacing.y = 0.0;
+        if self.quit_approved {
+            ui.disable();
+        }
         if self.dialog.is_some() {
             // The dialog draws the backdrop. Keep the underlying form legible.
             ui.visuals_mut().disabled_alpha = 1.0;
@@ -1363,6 +1366,21 @@ fn right_column(
         strips(ui, &mut draft.strips);
     });
     use_and_effects(ui, draft);
+    advanced_intake(ui, draft);
+    field_group(ui, "Sample notes", "(optional)", |ui| {
+        ui.add_sized(
+            [ui.available_width(), 64.0],
+            TextEdit::multiline(&mut draft.notes)
+                .id_salt("notes")
+                .desired_rows(2)
+                .margin(Margin::symmetric(INPUT_INSET, 9))
+                .align(egui::Align2::LEFT_TOP),
+        )
+    });
+    photo
+}
+
+fn advanced_intake(ui: &mut Ui, draft: &mut Draft) {
     ui.collapsing("Advanced", |ui| {
         use gydt_results_compiler::Lab;
         let mut saved = draft.saved_for_confirmatory();
@@ -1382,10 +1400,10 @@ fn right_column(
                 ui.radio_value(&mut intake.confirmatory_lab, Lab::Substance, "Substance");
                 ui.radio_value(&mut intake.confirmatory_lab, Lab::Das, "DAS");
             });
-            if intake.confirmatory_lab != Lab::None {
-                draft.unknown_lab = false;
-            } else {
+            if intake.confirmatory_lab == Lab::None {
                 ui.label("The daily file records Saved, but the lab is unknown.");
+            } else {
+                draft.unknown_lab = false;
             }
         }
         ui.checkbox(&mut intake.flag_for_review, "Flag for review");
@@ -1394,17 +1412,6 @@ fn right_column(
                 .on_disabled_hover_text("Category choices are pending.");
         }
     });
-    field_group(ui, "Sample notes", "(optional)", |ui| {
-        ui.add_sized(
-            [ui.available_width(), 64.0],
-            TextEdit::multiline(&mut draft.notes)
-                .id_salt("notes")
-                .desired_rows(2)
-                .margin(Margin::symmetric(INPUT_INSET, 9))
-                .align(egui::Align2::LEFT_TOP),
-        )
-    });
-    photo
 }
 
 fn photo_target(
@@ -2734,6 +2741,13 @@ fn completion_view(
         );
         let details = (ui.available_height() - CONTROL_HEIGHT - 28.0).clamp(48.0, 290.0);
         ScrollArea::vertical().max_height(details).show(ui, |ui| {
+            if !completion.omissions.is_empty() {
+                ui.label(bold("Some entries are still unsaved", 15.0));
+                for summary in &completion.omissions {
+                    ui.label(RichText::new(summary).color(INVALID));
+                }
+                ui.label("Go back to keep editing or choose another export. You can also discard these entries when closing.");
+            }
             ui.label(completion.folder.display().to_string());
             for file in &completion.files {
                 if let Some(name) = file.file_name() {
@@ -2781,6 +2795,7 @@ enum ModalAction {
     ConfirmExport,
     Dismiss,
     DiscardTab,
+    Quit,
     Folder,
     PackageFolder,
     Package,
@@ -2832,7 +2847,7 @@ impl App {
                     self.dialog_contents(ui, &mut dialog)
                 }
             });
-        if response.should_close() {
+        if response.should_close() && !matches!(dialog, Dialog::Partial(..)) {
             self.handle_modal_action(ctx, dialog, ModalAction::Dismiss);
         } else {
             self.handle_modal_action(ctx, dialog, response.inner);
@@ -2869,12 +2884,22 @@ impl App {
         match action {
             ModalAction::Keep => self.dialog = Some(dialog),
             ModalAction::Dismiss => match dialog {
-                Dialog::DiscardTab(request) => self.keep_editing(ctx, &request),
+                Dialog::DiscardTab(request) => self.keep_editing(ctx, request.return_focus),
+                Dialog::Quit(request) => {
+                    self.dialog = request.previous;
+                    self.keep_editing(ctx, request.return_focus);
+                }
+                Dialog::Partial(job, plan, _) => self.remember_partial(&job, &plan),
                 Dialog::Overwrite(job, plan) if plan.completed.any() => {
                     self.retry_blocked(job, plan, "Overwrite cancelled.");
                 }
                 _ => {}
             },
+            ModalAction::Quit => {
+                if let Dialog::Quit(request) = dialog {
+                    self.approve_quit(ctx, request);
+                }
+            }
             ModalAction::DiscardTab => {
                 if let Dialog::DiscardTab(request) = dialog {
                     self.discard_tab(ctx, request.token);
@@ -2975,17 +3000,8 @@ impl App {
     fn dialog_contents(&self, ui: &mut Ui, dialog: &mut Dialog) -> ModalAction {
         match dialog {
             Dialog::DiscardTab(request) => self.discard_tab_contents(ui, request),
-            Dialog::LegacyRecovery(review) => {
-                modal_title(ui, "Set aside the interrupted batch?");
-                ui.label(format!("{} · {}", review.day, review.folder.display()));
-                ui.label("This older export did not save a pending CSV. Keep the committed day and move only the unfinished journal and verified new spectra to a separate review folder. Re-enter missing results before packaging.");
-                ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
-                    for sample in &review.samples {
-                        ui.label(sample);
-                    }
-                });
-                dialog_buttons(ui, "Cancel", "Set aside", ModalAction::ConfirmExport)
-            }
+            Dialog::Quit(request) => quit_contents(ui, request),
+            Dialog::LegacyRecovery(review) => legacy_recovery(ui, review),
             Dialog::Package(date, folder) => package_dialog(ui, date, folder.as_deref()),
             Dialog::ExportFolder => {
                 modal_title(ui, "Choose today’s export folder");
@@ -3082,27 +3098,14 @@ impl App {
         };
         modal_title(ui, "Discard this sample?");
         ui.label(bold(tab.draft.tab_label(), 14.0));
-        ui.label(match request.warning {
-            CloseWarning::NeverExported => "This sample hasn’t been exported. Close the tab and discard it?",
-            CloseWarning::Changed => "This sample has changes that haven’t been exported. Close the tab and discard those changes?",
-        });
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let keep = primary_button(ui, "Keep Editing", 128.0, true);
-            let discard = ui.button("Discard and Close");
-            if std::mem::take(&mut request.focus_default) {
-                // A keyboard event that opened the dialog must not also
-                // activate either of its buttons in the opening frame.
-                keep.request_focus();
-                ModalAction::Keep
-            } else if keep.clicked() {
-                ModalAction::Dismiss
-            } else if discard.clicked() {
-                ModalAction::DiscardTab
-            } else {
-                ModalAction::Keep
-            }
-        })
-        .inner
+        ui.label(request.warning.message());
+        ui.label("Keep editing to return to your sample or choose another export. Closing discards unsaved entries.");
+        discard_buttons(
+            ui,
+            &mut request.focus_default,
+            "Discard and Close",
+            ModalAction::DiscardTab,
+        )
     }
 
     fn batch_picker(
@@ -3208,12 +3211,89 @@ fn selected_tabs(tabs: &[Tab], selected: &[bool]) -> Vec<u64> {
         .collect()
 }
 
+fn legacy_recovery(ui: &mut Ui, review: &super::bccsu::LegacyReview) -> ModalAction {
+    modal_title(ui, "Set aside the interrupted batch?");
+    ui.label(format!("{} · {}", review.day, review.folder.display()));
+    ui.label("This older export did not save a pending CSV. Keep the committed day and move only the unfinished journal and verified new spectra to a separate review folder. Re-enter missing results before packaging.");
+    ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+        for sample in &review.samples {
+            ui.label(sample);
+        }
+    });
+    dialog_buttons(ui, "Cancel", "Set aside", ModalAction::ConfirmExport)
+}
+
+fn quit_contents(ui: &mut Ui, request: &mut Quit) -> ModalAction {
+    let pending = request.previous.as_ref().and_then(Dialog::pending_export);
+    let discard = !request.warnings.is_empty() || pending.is_some();
+    modal_title(
+        ui,
+        if discard {
+            "Discard unsaved work and quit?"
+        } else {
+            "Can’t save local data"
+        },
+    );
+    ScrollArea::vertical().max_height(230.0).show(ui, |ui| {
+        for (title, warning) in &request.warnings {
+            ui.label(bold(title, 14.0));
+            ui.label(warning.message());
+        }
+        if let Some(plan) = pending {
+            let titles = plan.drafts().iter().map(Draft::tab_label).collect::<Vec<_>>().join(", ");
+            ui.label(format!("The export for {titles} is incomplete. Quitting ends this attempt and leaves any saved files in place."));
+        }
+        if let Some(error) = &request.error {
+            ui.label(RichText::new(format!("Local changes must be saved before quitting. {error}")).color(INVALID));
+        }
+    });
+    if discard {
+        ui.label("Keep editing to review these samples or make another export.");
+    }
+    discard_buttons(
+        ui,
+        &mut request.focus_default,
+        if discard {
+            "Discard and Quit"
+        } else {
+            "Retry and Quit"
+        },
+        ModalAction::Quit,
+    )
+}
+
+fn discard_buttons(
+    ui: &mut Ui,
+    focus_default: &mut bool,
+    label: &str,
+    action: ModalAction,
+) -> ModalAction {
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let keep = primary_button(ui, "Keep Editing", 128.0, true);
+        let discard = ui.button(label);
+        if std::mem::take(focus_default) {
+            // A keyboard event that opened the dialog must not also
+            // activate either of its buttons in the opening frame.
+            keep.request_focus();
+            ModalAction::Keep
+        } else if keep.clicked() {
+            ModalAction::Dismiss
+        } else if discard.clicked() {
+            action
+        } else {
+            ModalAction::Keep
+        }
+    })
+    .inner
+}
+
 const fn dialog_key(dialog: &Dialog) -> &'static str {
     match dialog {
         Dialog::ExportFolder => "missing export folder",
         Dialog::Package(..) => "package BCCSU day",
         Dialog::LegacyRecovery(_) => "review old interrupted batch",
         Dialog::DiscardTab(_) => "discard sample warning",
+        Dialog::Quit(_) => "quit warning",
         Dialog::PhotoPrompt => "photo reminder",
         Dialog::ReplacePhoto(..) => "replace photo",
         Dialog::PhotoOptions => "photo menu",

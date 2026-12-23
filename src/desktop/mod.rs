@@ -4,6 +4,7 @@ mod bccsu;
 mod camera_helper;
 mod export;
 mod model;
+mod saved;
 mod store;
 mod ui;
 mod updates;
@@ -106,7 +107,7 @@ impl TabOrigin {
 struct Tab {
     token: u64,
     revision: u64,
-    last_export: Option<u64>,
+    saved: saved::Saved,
     draft: Draft,
     origin: TabOrigin,
     missing: bool,
@@ -149,7 +150,11 @@ impl Tab {
         Self {
             token,
             revision: 0,
-            last_export: (origin == TabOrigin::Archive || draft.exported).then_some(0),
+            saved: if origin == TabOrigin::Archive || draft.exported {
+                saved::Saved::reopened(&draft)
+            } else {
+                saved::Saved::default()
+            },
             draft,
             origin,
             missing: false,
@@ -167,13 +172,12 @@ impl Tab {
     }
 
     fn close_warning(&self) -> Option<CloseWarning> {
-        self.last_export.map_or_else(
-            || {
-                (self.revision != 0 || self.draft.has_entry_data())
-                    .then_some(CloseWarning::NeverExported)
-            },
-            |exported| (exported != self.revision).then_some(CloseWarning::Changed),
-        )
+        match self.saved.revision {
+            None => (self.revision != 0 || self.draft.has_entry_data())
+                .then_some(CloseWarning::NeverExported),
+            Some(revision) if revision != self.revision => Some(CloseWarning::Changed),
+            Some(_) => self.saved.omissions(&self.draft).map(CloseWarning::Omitted),
+        }
     }
 
     fn schedule_save(&mut self) {
@@ -187,10 +191,21 @@ impl Tab {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 enum CloseWarning {
     NeverExported,
     Changed,
+    Omitted(String),
+}
+
+impl CloseWarning {
+    fn message(&self) -> &str {
+        match self {
+            Self::NeverExported => "This sample hasn’t been exported.",
+            Self::Changed => "This sample has changes that haven’t been exported.",
+            Self::Omitted(message) => message,
+        }
+    }
 }
 
 struct DiscardTab {
@@ -200,11 +215,21 @@ struct DiscardTab {
     focus_default: bool,
 }
 
+struct Quit {
+    warnings: Vec<(String, CloseWarning)>,
+    // Keep a pending retry or export review alive behind the close prompt.
+    previous: Option<Dialog>,
+    return_focus: Option<(u64, egui::Id)>,
+    focus_default: bool,
+    error: Option<String>,
+}
+
 enum Dialog {
     ExportFolder,
     Package(String, Option<PathBuf>),
     LegacyRecovery(Box<bccsu::LegacyReview>),
     DiscardTab(DiscardTab),
+    Quit(Box<Quit>),
     PhotoPrompt,
     ReplacePhoto(usize, PendingPhoto),
     PhotoOptions,
@@ -219,6 +244,17 @@ enum Dialog {
     Notice(&'static str, String),
 }
 
+impl Dialog {
+    fn pending_export(&self) -> Option<&Plan> {
+        match self {
+            Self::Partial(_, plan, _)
+            | Self::Overwrite(_, plan)
+            | Self::ConfirmPrepared(_, plan) => Some(plan),
+            _ => None,
+        }
+    }
+}
+
 struct PendingPhoto {
     copy: PhotoCopy,
     #[cfg(target_os = "windows")]
@@ -230,6 +266,7 @@ struct Completion {
     folder: PathBuf,
     files: Vec<PathBuf>,
     warning: Option<String>,
+    omissions: Vec<String>,
     #[cfg(target_os = "windows")]
     renames: Vec<windows::PhotoRename>,
 }
@@ -258,6 +295,7 @@ struct App {
     updates: updates::Notice,
     active: Option<usize>,
     dialog: Option<Dialog>,
+    quit_approved: bool,
     settings: Option<SettingsPane>,
     show_settings: bool,
     worker: Worker,
@@ -301,6 +339,7 @@ impl App {
             updates: updates::Notice::default(),
             active: None,
             dialog: None,
+            quit_approved: false,
             settings: None,
             show_settings: false,
             worker: Worker::default(),
@@ -590,15 +629,10 @@ impl App {
         };
         let token = tab.token;
         if let Some(warning) = tab.close_warning() {
-            let prior_focus = ctx.memory_mut(|memory| {
-                let prior = memory.focused()?;
-                memory.surrender_focus(prior);
-                Some(prior)
-            });
             self.dialog = Some(Dialog::DiscardTab(DiscardTab {
                 token,
                 warning,
-                return_focus: self.active_token().zip(prior_focus),
+                return_focus: self.take_focus(ctx),
                 focus_default: true,
             }));
         } else {
@@ -606,12 +640,67 @@ impl App {
         }
     }
 
-    fn keep_editing(&self, ctx: &Context, request: &DiscardTab) {
-        if let Some((tab, focus)) = request.return_focus
+    fn take_focus(&self, ctx: &Context) -> Option<(u64, egui::Id)> {
+        let tab = self.active_token()?;
+        ctx.memory_mut(|memory| {
+            let prior = memory.focused()?;
+            memory.surrender_focus(prior);
+            Some((tab, prior))
+        })
+    }
+
+    fn keep_editing(&self, ctx: &Context, prior: Option<(u64, egui::Id)>) {
+        if let Some((tab, focus)) = prior
             && self.active_token() == Some(tab)
         {
             ctx.memory_mut(|memory| memory.request_focus(focus));
         }
+    }
+
+    fn request_quit(&mut self, ctx: &Context) {
+        if self.worker.busy() || matches!(self.dialog, Some(Dialog::Quit(_))) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            return;
+        }
+        let error = self.flush(true).err().map(|error| error.to_string());
+        let warnings = self
+            .tabs
+            .iter()
+            .filter_map(|tab| {
+                tab.close_warning()
+                    .map(|warning| (tab.draft.tab_label().to_owned(), warning))
+            })
+            .collect::<Vec<_>>();
+        if warnings.is_empty()
+            && error.is_none()
+            && self
+                .dialog
+                .as_ref()
+                .and_then(Dialog::pending_export)
+                .is_none()
+        {
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        self.dialog = Some(Dialog::Quit(Box::new(Quit {
+            warnings,
+            previous: self.dialog.take(),
+            return_focus: self.take_focus(ctx),
+            focus_default: true,
+            error,
+        })));
+        ctx.request_repaint();
+    }
+
+    fn approve_quit(&mut self, ctx: &Context, mut request: Box<Quit>) {
+        if let Err(error) = self.flush(true) {
+            request.error = Some(error.to_string());
+            request.focus_default = true;
+            self.dialog = Some(Dialog::Quit(request));
+            return;
+        }
+        self.quit_approved = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
     fn discard_tab(&mut self, ctx: &Context, token: u64) {
@@ -1017,7 +1106,7 @@ impl App {
     }
 
     fn dropped(&mut self, ctx: &Context) {
-        if matches!(self.dialog, Some(Dialog::DiscardTab(_))) {
+        if matches!(self.dialog, Some(Dialog::DiscardTab(_) | Dialog::Quit(_))) {
             return;
         }
         let drop = ctx.input(|input| input.raw.dropped_files.clone());
@@ -1386,7 +1475,7 @@ impl App {
                 self.notice("Interrupted batch set aside", format!("The committed day is unchanged. Review the files in {} and re-enter any missing results before packaging.", path.display()));
             }
             Event::Isolated(Err(error)) => {
-                self.notice("Can't set aside this batch", error.to_string())
+                self.notice("Can't set aside this batch", error.to_string());
             }
             Event::Prepared(job, drafts, result) => {
                 self.retain_codes(&job, &drafts);
@@ -1444,10 +1533,33 @@ impl App {
         }
     }
 
-    fn retry_blocked(&mut self, job: Job, plan: Box<Plan>, reason: &str) {
+    fn retry_blocked(&mut self, job: Job, mut plan: Box<Plan>, reason: &str) {
         let mut message = format!("{reason}\nPreviously saved files need review.");
+        plan.verification_error = Some(reason.to_owned());
         plan.completed.describe(&mut message);
         self.dialog = Some(Dialog::Partial(job, plan, message));
+    }
+
+    // Closing a partial receipt ends the retry session. A later independent
+    // export can complement verified fields, but the incomplete attempt
+    // itself must never advance the saved revision.
+    fn remember_partial(&mut self, job: &Job, plan: &Plan) {
+        if plan.verification_error.is_some() {
+            return;
+        }
+        let mode = match (&plan.completed.wordpress, &plan.completed.daily) {
+            (Some(_), None) => export::Mode::WordPress,
+            (None, Some(_)) => export::Mode::Bccsu,
+            _ => return,
+        };
+        for ((token, revision), draft) in job.targets().zip(plan.drafts()) {
+            if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.token == token) {
+                tab.saved.capture(draft, mode, job.selection.skip_draft);
+                if mode == export::Mode::Bccsu && tab.revision == revision {
+                    tab.draft.archive_answers.clone_from(&draft.archive_answers);
+                }
+            }
+        }
     }
 
     fn finish_daily(
@@ -1528,6 +1640,7 @@ impl App {
             );
         }
         if plan.preparation_error.is_some() {
+            self.remember_partial(&job, &plan);
             message
                 .push_str("\nCorrect the issue and re-export. Unchanged BCCSU rows will be kept.");
             self.notice("Export incomplete", message);
@@ -1539,13 +1652,19 @@ impl App {
     }
 
     fn complete(&mut self, job: &Job, plan: &Plan, files: Vec<PathBuf>, warning: Option<String>) {
+        let mut omissions = Vec::new();
         #[cfg(target_os = "windows")]
         let mut renames = Vec::new();
         for ((token, revision), draft) in job.targets().zip(plan.drafts()) {
             self.book.add_history(draft);
             let already_saved = self.records.iter().any(|record| record.id == draft.id);
             if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.token == token) {
-                tab.last_export = Some(revision);
+                tab.saved
+                    .capture(draft, job.selection.mode, job.selection.skip_draft);
+                tab.saved.revision = Some(revision);
+                if let Some(reason) = tab.close_warning() {
+                    omissions.push(format!("{} · {}", tab.draft.tab_label(), reason.message()));
+                }
                 if tab.revision != revision {
                     continue;
                 }
@@ -1579,14 +1698,18 @@ impl App {
             folder: plan.folder().to_owned(),
             files,
             warning,
+            omissions,
             #[cfg(target_os = "windows")]
             renames,
         });
     }
 }
 
-impl eframe::App for App {
-    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+impl App {
+    fn frame_logic(&mut self, ctx: &Context) {
+        if self.quit_approved {
+            return;
+        }
         #[cfg(target_os = "windows")]
         windows::fit_to_work_area(&mut self.last_work_area);
         #[cfg(target_os = "windows")]
@@ -1612,12 +1735,7 @@ impl eframe::App for App {
             if matches!(self.dialog, Some(Dialog::Webcam(_))) {
                 self.dialog = None;
             }
-            if self.worker.busy() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            } else if let Err(error) = self.flush(true) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.notice("Can't save local data", error.to_string());
-            }
+            self.request_quit(ctx);
         } else if self.save_error.is_none()
             && let Err(error) = self.flush(false)
         {
@@ -1627,10 +1745,16 @@ impl eframe::App for App {
             ctx.request_repaint_after(SAVE_DELAY);
         }
     }
+}
+
+impl eframe::App for App {
+    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.frame_logic(ctx);
+    }
 
     #[cfg(target_os = "macos")]
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        // AppKit Quit can reach on_exit without an ordinary window-close request.
+        // Last best effort for shutdown outside the normal close flow.
         if let Err(error) = self.flush(true) {
             eprintln!("{APP_NAME}: Can't save pending local data on quit. {error}");
         }

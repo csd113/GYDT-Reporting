@@ -1,15 +1,15 @@
 # GYDT Sample Reporting
 
-Enter a sample once. **Export** saves a WordPress ZIP for that sample and adds
-its result and spectrum to the day’s BCCSU files. Staff review and upload each
+Enter a sample once. **Export** saves a WordPress ZIP, adds the result and
+spectrum to the day’s BCCSU files, or does both. Staff review and upload each
 separately. The app never uploads results or sends messages.
 
 [Download the desktop app and matching importer](https://github.com/csd113/GYDT-Reporting/releases)
 · [WordPress setup and media access](wordpress/README.md)
 
-Version 1.1.0 keeps the existing WordPress Results ZIP and UTC export
-timestamp. The local visit time, Mail-in and advanced intake answers go
-only to BCCSU. Reopening a WordPress ZIP cannot restore those answers.
+The WordPress Results ZIP uses a UTC export timestamp. The local visit time,
+Mail-in and advanced intake flags go only to BCCSU. Reopening a ZIP can
+recover the flags from the matching original day folder.
 Upgrade the importer before using WebP or automatic Expected matching.
 
 ## Inside the app
@@ -48,9 +48,16 @@ is missing, **WordPress only** in the warning applies to this export once.
 For a batch, choose **+ → Export open samples…**. **Skip client draft** only
 controls messaging. Leaving contact blank has the same effect.
 
+The receipt lists any unsaved entries by sample. For example, BCCSU omits
+photos and medetomidine results. Neither export keeps the lab choice, even
+when BCCSU records **Saved for confirmatory**. Choose **Go back** to edit
+or export to the other destination. When closing a tab or quitting, choose
+**Keep Editing** or explicitly discard the remaining entries.
+
 Keep identifying details out of notes, code words, photos and spectra. Contact
 details stay in local drafts outside both ZIPs. Review each `.eml` or `.txt`
-before sending. A shared draft uses the first selected submission’s filename.
+before sending. Sample notes can appear in both exports and the client draft.
+A shared draft uses the first selected submission’s filename.
 
 ## Check and deliver
 
@@ -71,9 +78,16 @@ this is accurate before submitting.
 
 ## If an export stops
 
-- Check which files were saved. **Retry** runs the unfinished destination.
-  Re-exporting unchanged BCCSU data keeps the original row and visit time.
-  Confirm a correction only for the same submission and unchanged spectrum.
+- Check which files were saved. **Retry** verifies the saved files and runs
+  the unfinished destination. Review any retained originals before retrying.
+- For a BCCSU correction, select the original day folder, even on a later
+  date. Check the proposed changes before confirming. The visit time and
+  spectrum stay the same. For a first report from an older ZIP, check the
+  intake answers and confirm the sample was never reported elsewhere.
+- After an interruption, choose **Package BCCSU Data** for the original day
+  and folder. The app resumes a verified staged batch. For older interrupted
+  batches without a staged CSV, review the affected samples before setting
+  aside unfinished files. Re-enter missing results before packaging.
 - For a missing or locked spectrum, check the exact name and case, then release
   the file in OPUS. Restore changed or missing staged files before packaging.
 - Drop a matching Results ZIP on the app to reopen it. **Keep original** uses
@@ -87,6 +101,9 @@ this is accurate before submitting.
 Browse or drop a JPEG on either platform. On Windows, enable webcam capture
 in Settings, choose **Camera**, then **Take Image → Use photo**. Cancel keeps
 the previous photo. Reconnect a missing camera or choose another in Settings.
+For a dropped Windows JPEG, **Rename original photo** is an optional step on
+the receipt after the photo is exported. Review both names first. Reopening
+and exporting an unchanged WebP preserves its original bytes.
 
 For a blocked verified download, see
 [Windows SmartScreen](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation)

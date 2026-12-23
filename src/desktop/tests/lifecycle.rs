@@ -1,4 +1,5 @@
 //! One isolated workstation, instrument and day folder for the desktop workflow.
+mod closing;
 mod recovery;
 
 use std::{
@@ -331,7 +332,7 @@ fn approval_is_specific_to_destination_uuid_and_reviewed_row() -> Result<()> {
     assert_eq!(fs::read(desktop.csv())?, newer);
     desktop.app.dialog = None;
 
-    let reviewed = desktop.prepare(Mode::Bccsu, &mut [first.clone()])?;
+    let reviewed = desktop.prepare(Mode::Bccsu, &mut [first])?;
     let mut extra = desktop.sample(2)?;
     desktop.write(desktop.prepare(Mode::Bccsu, std::slice::from_mut(&mut extra))?)?;
     desktop.write(reviewed)?;

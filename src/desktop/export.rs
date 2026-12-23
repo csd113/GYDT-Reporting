@@ -174,6 +174,12 @@ pub(super) struct Worker {
 }
 
 impl Worker {
+    #[cfg(test)]
+    pub(super) fn pending() -> (Self, mpsc::Sender<Event>) {
+        let (tx, rx) = mpsc::channel();
+        (Self { rx: Some(rx) }, tx)
+    }
+
     pub(super) const fn busy(&self) -> bool {
         self.rx.is_some()
     }
@@ -595,6 +601,73 @@ fn export_contact(drafts: &[Draft], skip_draft: bool) -> Result<Contact<'_>> {
     )
 }
 
+struct WordPressFiles {
+    output: PreparedExport,
+    approved: ConflictSnapshot,
+    attachments: Vec<String>,
+    review_spectra: bool,
+    retained: Vec<(PathBuf, String)>,
+    preparation_error: Option<String>,
+}
+
+fn prepare_files(
+    batch: ReportingBatch<'_>,
+    drafts: &[Draft],
+    destination: &Destination,
+    selection: &Selection,
+) -> Result<WordPressFiles> {
+    let folder = destination.folder.as_path();
+    let prepare = || -> Result<_> {
+        let contact = export_contact(drafts, selection.skip_draft)?;
+        let mut output = batch.wordpress(contact, &|index| {
+            export_photo(drafts, index, destination.use_webp)
+        })?;
+        let (attachments, review_spectra) = attachment_summary(drafts, &output);
+        let retained = if selection.mode == Mode::Combined {
+            retain_matching(&mut output, folder)
+        } else {
+            Vec::new()
+        };
+        let inspection = destination.app_data.as_deref().map_or_else(
+            || output.inspect_folder(folder),
+            |data| output.inspect_with_local_staging(folder, data),
+        );
+        let approved = match inspection {
+            Ok(approved) => approved,
+            // A blocked WordPress staging folder can be retried independently.
+            Err(_) if selection.mode == Mode::Combined => {
+                PreparedExport::empty().inspect_folder(folder)?
+            }
+            Err(error) => return Err(write_error(&error).into()),
+        };
+        Ok(WordPressFiles {
+            output,
+            approved,
+            attachments,
+            review_spectra,
+            retained,
+            preparation_error: None,
+        })
+    };
+    let preparation_error = match selection.mode {
+        Mode::WordPress => return prepare(),
+        Mode::Combined => match prepare() {
+            Ok(files) => return Ok(files),
+            Err(error) => Some(error.to_string()),
+        },
+        Mode::Bccsu => None,
+    };
+    let output = PreparedExport::empty();
+    Ok(WordPressFiles {
+        approved: output.inspect_folder(folder)?,
+        output,
+        retained: Vec::new(),
+        attachments: Vec::new(),
+        review_spectra: false,
+        preparation_error,
+    })
+}
+
 pub(super) fn prepare_at(
     selection: &Selection,
     drafts: &mut [Draft],
@@ -603,7 +676,6 @@ pub(super) fn prepare_at(
     profile: &Profile,
 ) -> Result<Prepared> {
     let folder = destination.folder.as_path();
-    let app_data = destination.app_data.as_deref();
     let mut samples = export_samples(drafts)?;
     let ledger = if selection.mode == Mode::WordPress {
         bccsu::inspect(folder)?
@@ -618,8 +690,8 @@ pub(super) fn prepare_at(
         .iter()
         .map(History::entry)
         .collect::<Result<Vec<_>>>()?;
-    // Preparing a preview is read-only. Only previously recorded UUIDs can
-    // pass history validation here. Publication requires review of this plan.
+    // Validate repeats against history while preparing the preview.
+    // Publication still requires review of the exact plan below.
     let repeats = drafts
         .iter()
         .filter(|draft| draft.exported || history.iter().any(|record| record.id == draft.id))
@@ -649,42 +721,14 @@ pub(super) fn prepare_at(
         .as_ref()
         .map(|_| batch.daily_samples())
         .transpose()?;
-    let wordpress = selection.mode != Mode::Bccsu;
-    let mut preparation_error = None;
-    let prepared = wordpress.then(|| -> Result<_> {
-        let contact = export_contact(drafts, selection.skip_draft)?;
-        let mut output = batch.wordpress(contact, &|index| {
-            export_photo(drafts, index, destination.use_webp)
-        })?;
-        let summary = attachment_summary(drafts, &output);
-        let retained = if rows.is_some() {
-            retain_matching(&mut output, folder)
-        } else {
-            Vec::new()
-        };
-        let inspection = app_data.map_or_else(
-            || output.inspect_folder(folder),
-            |data| output.inspect_with_local_staging(folder, data),
-        );
-        let approved = match inspection {
-            Ok(approved) => approved,
-            Err(_) if rows.is_some() => PreparedExport::empty().inspect_folder(folder)?,
-            Err(error) => return Err(write_error(&error).into()),
-        };
-        Ok((output, approved, summary, retained))
-    });
-    let (output, approved, (attachments, review_spectra), retained) = match prepared {
-        Some(Ok(pair)) => pair,
-        Some(Err(error)) if rows.is_none() => return Err(error),
-        other => {
-            preparation_error = other
-                .and_then(std::result::Result::err)
-                .map(|e| e.to_string());
-            let output = PreparedExport::empty();
-            let approved = output.inspect_folder(folder)?;
-            (output, approved, (Vec::new(), false), Vec::new())
-        }
-    };
+    let WordPressFiles {
+        output,
+        approved,
+        attachments,
+        review_spectra,
+        retained,
+        preparation_error,
+    } = prepare_files(batch, drafts, destination, selection)?;
     for (draft, sample) in drafts.iter_mut().zip(samples) {
         draft.code_word = sample.code_word;
     }
@@ -699,7 +743,7 @@ pub(super) fn prepare_at(
         review,
         retained,
         click: destination.click.clone(),
-        wordpress,
+        wordpress: selection.mode != Mode::Bccsu,
         preparation_error,
         daily,
         daily_result: None,
@@ -709,7 +753,7 @@ pub(super) fn prepare_at(
         review_spectra,
         approved,
         output,
-        app_data: app_data.map(Path::to_owned),
+        app_data: destination.app_data.clone(),
         drafts: drafts.to_vec(),
     };
     let existing = check_existing(&plan, profile)?;

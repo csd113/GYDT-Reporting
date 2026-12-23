@@ -5,6 +5,9 @@ use std::{
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        return macos_quit_handler();
+    }
     println!("cargo:rerun-if-changed=assets/app-icon.ico");
     println!("cargo:rerun-if-changed=assets/app-icon.rc");
     println!("cargo:rerun-if-changed=windows/GYDT-camera.cpp");
@@ -79,6 +82,37 @@ END
         output.display()
     );
     bundle_camera(&output_dir)?;
+    Ok(())
+}
+
+fn macos_quit_handler() -> Result<(), Box<dyn std::error::Error>> {
+    println!("cargo:rerun-if-changed=macos/quit.m");
+    let arch = match env::var("CARGO_CFG_TARGET_ARCH")?.as_str() {
+        "aarch64" => "arm64",
+        "x86_64" => "x86_64",
+        _ => return Err("Unsupported macOS architecture".into()),
+    };
+    let object = PathBuf::from(env::var_os("OUT_DIR").ok_or("Missing OUT_DIR")?).join("quit.o");
+    let status = Command::new("xcrun")
+        .args([
+            "clang",
+            "-arch",
+            arch,
+            "-mmacosx-version-min=11.0",
+            "-fobjc-arc",
+            "-c",
+            "macos/quit.m",
+            "-o",
+        ])
+        .arg(&object)
+        .status()?;
+    if !status.success() {
+        return Err("Could not build the macOS Quit handler".into());
+    }
+    println!(
+        "cargo:rustc-link-arg-bin=gydt-results-compiler={}",
+        object.display()
+    );
     Ok(())
 }
 

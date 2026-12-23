@@ -811,7 +811,7 @@ impl Batch {
     }
 
     /// A regular file occupying the staging directory cannot contain a
-    /// previous day. The independent WordPress write can still succeed.
+    /// previous day. The independent `WordPress` write can still succeed.
     pub(super) fn blocked_new_day(&self, folder: &Path) -> bool {
         self.prior.is_empty()
             && folder

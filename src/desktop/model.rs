@@ -134,6 +134,10 @@ impl PhotoCopy {
         Ok(STANDARD.decode(self.data.as_bytes())?)
     }
 
+    pub(super) fn identity(&self) -> String {
+        digest(self.data.as_bytes())
+    }
+
     pub(super) fn prepare(&self) -> std::result::Result<Photo, gydt_results_compiler::ExportError> {
         let bytes = self
             .bytes()
@@ -266,8 +270,9 @@ impl Draft {
             || (self.collection_date != self.analysis_date
                 && valid_date(&self.collection_date).is_some())
             || self.intake != gydt_results_compiler::Intake::default()
+            || self.purchase_city.is_some()
             || self.expected.is_some()
-            || self.rows.iter().any(|row| row.substance.is_some())
+            || self.rows.iter().any(|row| row != &ResultRow::default())
             || !self.colour.is_empty()
             || !self.texture.is_empty()
             || self.used.is_some()

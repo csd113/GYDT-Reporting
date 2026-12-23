@@ -2237,6 +2237,7 @@ fn missing_opus_offers_wordpress_for_this_export_only() -> Result<()> {
     app.mode = Mode::Combined;
     let mut draft = make_sample()?;
     draft.title = "Synthetic-001".into();
+    draft.intake.mail_in = true;
     app.push_tab(&ctx, draft, TabOrigin::Recorded);
     app.export_active(&ctx);
     assert!(!app.worker.busy(), "An incomplete export started writing");
@@ -2249,7 +2250,18 @@ fn missing_opus_offers_wordpress_for_this_export_only() -> Result<()> {
         let event = worker_event(&mut app)?;
         app.handle_export(&ctx, event);
     }
-    assert!(app.completion.is_some());
+    let completion = app.completion.as_ref().ok_or("Missing fallback receipt")?;
+    assert!(completion.mode == Mode::WordPress);
+    assert!(
+        completion
+            .omissions
+            .iter()
+            .any(|message| message.contains("Mail-in"))
+    );
+    assert!(matches!(
+        app.tabs.last().and_then(super::Tab::close_warning),
+        Some(super::CloseWarning::Omitted(_))
+    ));
     assert!(output.path().join("Synthetic-001.zip").is_file());
     assert!(output.path().join("Synthetic-001.eml").is_file());
     assert_eq!(fs::read_dir(output.path())?.count(), 2);
