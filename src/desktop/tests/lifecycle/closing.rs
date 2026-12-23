@@ -163,6 +163,26 @@ fn daily_only_protects_medetomidine_photo_and_contact_without_creating_a_zip() -
 }
 
 #[test]
+fn contact_entered_without_a_method_is_unsaved_until_a_draft_is_written() -> Result<()> {
+    let mut desktop = Desktop::new()?;
+    desktop.enable_frames();
+    desktop.edit(|draft| draft.channel = Channel::None)?;
+    desktop.export(Mode::WordPress)?;
+    assert!(!desktop.file("eml").exists() && !desktop.file("txt").exists());
+    let warning = desktop.warning()?;
+    assert!(warning.message().contains("Contact details"));
+    assert!(!warning.message().contains(&desktop.draft()?.address));
+    assert!(desktop.close_requested()?);
+    desktop.press(Key::Escape)?;
+
+    desktop.edit(|draft| draft.channel = Channel::Email)?;
+    desktop.export(Mode::WordPress)?;
+    assert!(desktop.file("eml").exists());
+    assert!(!desktop.close_requested()?);
+    Ok(())
+}
+
+#[test]
 fn mixed_batch_summarizes_each_sample_and_distinguishes_the_unsaved_lab() -> Result<()> {
     let mut desktop = Desktop::new()?;
     desktop.edit(|draft| {

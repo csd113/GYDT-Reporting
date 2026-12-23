@@ -60,12 +60,9 @@ fn intake(draft: &Draft) -> [bool; 4] {
     ]
 }
 
-fn recipient(draft: &Draft) -> Option<(Channel, String)> {
+fn entered_contact(draft: &Draft) -> Option<(Channel, String)> {
     let address = draft.address.trim();
-    draft
-        .channel
-        .extension(address)
-        .map(|_| (draft.channel, digest(address.as_bytes())))
+    (!address.is_empty()).then(|| (draft.channel, digest(address.as_bytes())))
 }
 
 #[derive(Default)]
@@ -89,7 +86,10 @@ impl Saved {
     pub(super) fn capture(&mut self, draft: &Draft, mode: Mode, skip_draft: bool) {
         if mode != Mode::Bccsu {
             self.wordpress = WordPress::from_draft(draft);
-            if !skip_draft && let Some(recipient) = recipient(draft) {
+            if !skip_draft
+                && draft.channel != Channel::None
+                && let Some(recipient) = entered_contact(draft)
+            {
                 self.recipient = Some(recipient);
             }
         }
@@ -126,7 +126,7 @@ impl Saved {
         if draft.intake.confirmatory_lab != Lab::None {
             messages.push("The lab choice stays in this tab. BCCSU records only the Saved for confirmatory flag.".into());
         }
-        if recipient(draft).is_some_and(|current| self.recipient.as_ref() != Some(&current)) {
+        if entered_contact(draft).is_some_and(|current| self.recipient.as_ref() != Some(&current)) {
             messages.push("Contact details have no matching client draft.".into());
         }
         (!messages.is_empty()).then(|| messages.join(" "))
