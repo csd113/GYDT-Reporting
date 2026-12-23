@@ -22,8 +22,20 @@ struct FormState {
 impl FormState {
     fn capture(draft: &Draft, linked: bool) -> Option<Self> {
         let mut fields = draft.clone();
-        fields.suggested_title = None;
-        fields.suggested_visit = None;
+        // Choosing a folder can fill in a number after the initial tab opens.
+        // Keep automatic proposals distinct from numbers edited by the operator.
+        if let Some(title) = &mut fields.suggested_title
+            && *title == fields.title
+        {
+            title.clear();
+            fields.title.clear();
+        }
+        if let Some(visit) = &mut fields.suggested_visit
+            && fields.visit == visit.to_string()
+        {
+            *visit = 0;
+            fields.visit.clear();
+        }
         fields.visit_claims = [0; 2];
         fields.exported = false;
         fields.photo = None;

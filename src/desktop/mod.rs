@@ -1693,6 +1693,11 @@ impl App {
             if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.token == token) {
                 tab.saved
                     .capture(draft, job.selection.mode, job.selection.skip_draft);
+                if tab.revision == revision {
+                    // The exported numbers are now fixed, including in the saved form.
+                    tab.draft.suggested_title = None;
+                    tab.draft.suggested_visit = None;
+                }
                 // The worker resolves linked recipients on a copy. Compare with the
                 // local form only when it still corresponds to the completed write.
                 tab.saved.complete(
@@ -1716,8 +1721,6 @@ impl App {
                 if plan.daily.is_some() && tab.origin == TabOrigin::Archive {
                     tab.draft.archive_answers.clone_from(&draft.archive_answers);
                 }
-                tab.draft.suggested_title = None;
-                tab.draft.suggested_visit = None;
                 if !already_saved && tab.origin != TabOrigin::Archive {
                     tab.origin = TabOrigin::Recorded;
                 }

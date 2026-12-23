@@ -248,8 +248,11 @@ fn mixed_batch_summarizes_each_sample_and_distinguishes_the_unsaved_lab() -> Res
 #[test]
 fn reverted_entry_closes_quietly_after_numbering_has_been_saved() -> Result<()> {
     let mut desktop = Desktop::new()?;
-    desktop.app.tabs.clear();
-    desktop.app.create_tab(&desktop.ctx, false)?;
+    let settings = desktop.app.book.settings.clone();
+    desktop.app = super::workstation(&desktop.ctx, &desktop.root.path().join("first-run"))?;
+    assert_eq!(desktop.draft()?.title, "");
+    desktop.app.apply_settings(settings)?;
+    assert!(desktop.draft()?.title.ends_with("-001"));
     desktop.app.dialog = None;
     desktop.edit(|draft| "TEMP".clone_into(&mut draft.code_word))?;
     desktop.app.flush(true)?;
@@ -264,7 +267,11 @@ fn reverted_entry_closes_quietly_after_numbering_has_been_saved() -> Result<()> 
 fn reverted_export_still_checks_omissions_and_changed_fields() -> Result<()> {
     let mut desktop = Desktop::new()?;
     desktop.enable_frames();
-    desktop.edit(|draft| draft.intake.mail_in = true)?;
+    desktop.edit(|draft| {
+        draft.suggested_title = Some(draft.title.clone());
+        draft.suggest_visit(1);
+        draft.intake.mail_in = true;
+    })?;
     desktop.export(Mode::WordPress)?;
     let omitted = desktop.warning()?;
     assert!(omitted.message().contains("Mail-in"));
