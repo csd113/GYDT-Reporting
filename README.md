@@ -7,10 +7,10 @@ separately. The app never uploads results or sends messages.
 [Download the desktop app and matching importer](https://github.com/csd113/GYDT-Reporting/releases)
 · [WordPress setup and media access](wordpress/README.md)
 
-**Development branch** — Upgrade the WordPress importer before using the
+**Upgrade the WordPress importer to 1.1.3 first.** Then install the
 updated desktop app. Results ZIPs now include the collection method and
 advanced intake answers. The local visit time stays in BCCSU. See the
-[format and compatibility notes](wordpress/README.md#results-intake-on-the-development-branch)
+[format and compatibility notes](wordpress/README.md#results-intake-in-113)
 before reopening new ZIPs on older workstations.
 
 ## Inside the app

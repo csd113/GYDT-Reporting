@@ -19,7 +19,7 @@ keeps the existing staff-only download available on those Results only.
 
 ## Upgrade the existing importer
 
-Version 1.1.2 includes the new release discovery logic. Older updaters in
+Versions 1.1.2 and later include updated release discovery. Older updaters in
 v1.1.0 and v1.1.1 check GitHub Latest and can miss importer-only releases.
 If WordPress does not offer the update, use the manual upgrade below.
 
@@ -50,7 +50,7 @@ and version before handing the ZIP to WordPress. Conflicting evidence blocks
 the update. This does not enable automatic updates. If GitHub is unavailable
 or blocked, imports continue and the verified manual route remains available.
 
-## Importer 1.1.2
+## Importer 1.1.3
 
 The importer uses the established Results ZIP and existing Expected field.
 It matches catalogue IDs in detected results and accepts JPEG or WebP on
@@ -100,7 +100,7 @@ all completed Results you can read, even those you hide. **Next page** loads
 up to 25 more rows. **Clear list** hides readable uploads across all pages
 through the displayed snapshot for you only. It does not delete Results or media.
 
-## Results intake on the development branch
+## Results intake in 1.1.3
 
 Install the updated importer first, then update the desktop workstations.
 The optional fields extend `test_data.json` in manifest format 1. Older
@@ -142,8 +142,8 @@ The builder verifies the exact release checksum, applies the reviewed patches
 in order, and writes a new ZIP. It does not publish or install anything.
 
 ```sh
-./wordpress/build-production-plugin.sh /path/to/GYDT-Sample-Results-Importer-v1.0.2.zip /path/to/GYDT-Sample-Results-Importer-v1.1.2.zip
-./wordpress/tests/check-production-plugin.sh /path/to/GYDT-Sample-Results-Importer-v1.1.2.zip
+./wordpress/build-production-plugin.sh /path/to/GYDT-Sample-Results-Importer-v1.0.2.zip /path/to/GYDT-Sample-Results-Importer-v1.1.3.zip
+./wordpress/tests/check-production-plugin.sh /path/to/GYDT-Sample-Results-Importer-v1.1.3.zip
 ```
 
 The package check uses PHP CLI with GD, mysqli and zlib, Node.js and Python 3.

@@ -1,5 +1,21 @@
 # Release notes
 
+## 1.1.3
+
+**Install the WordPress importer 1.1.3 first, then update the desktop app.** Older importers and desktop apps may reject new Results ZIPs. The updated importer still accepts older ZIPs.
+
+### Desktop app
+
+- Review matching samples from the same visit before exporting. The picker shows the selected count, one Results ZIP per sample and whether you’ll get an individual or combined email or SMS draft.
+- Choose **Resume…** after correcting a sample or selecting the daily folder. The original selection stays together through retries. Shared drafts require the same visit, contact method and address.
+- Existing drafts stay in place. If the contents differ, the new draft gets a numbered filename on the receipt.
+
+### WordPress importer
+
+- Both WordPress-only and combined exports now carry At location or Mail-in, Alert recommended, Flag for review, Saved for confirmatory and the selected lab. BCCSU exports are unchanged.
+- Reopening a ZIP preserves its recorded answers even when a daily row differs. Missing historical methods stay unverified until confirmed. Repeat imports preserve staff corrections.
+- Contact details remain outside Results ZIPs. Verify downloads against `SHA256SUMS.txt` before installing.
+
 ## 1.1.2
 
 ### Desktop app
