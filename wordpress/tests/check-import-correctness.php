@@ -19,17 +19,33 @@ function check(bool $ok, string $message): void
 
 $field = [
     'name' => 'sample_collection', 'type' => 'select', 'return_format' => 'value',
-    'choices' => ['walk-in' => 'Walk-in', 'mail' => 'Mail-in'], 'default_value' => 'walk-in',
+    'choices' => ['walk-in' => 'Walk-in', 'mail-in' => 'Mail-in'], 'default_value' => 'walk-in',
 ];
 foreach ([
     [$field + ['allow_null' => 1], ''],
     [$field + ['required' => 1, 'allow_null' => 1], 'walk-in'],
     [array_replace($field, ['choices' => ['unspecified' => 'Unknown'] + $field['choices']]), 'unspecified'],
-    [array_replace($field, ['default_value' => 'mail']), 'mail'],
+    [array_replace($field, ['default_value' => 'mail-in']), 'mail-in'],
 ] as [$select, $expected]) {
     $value = AcfContract::collectionValue($select);
     check($value === $expected, 'Unexpected collection selector value.');
     AcfContract::verify('sample_collection', $select, $value);
+}
+
+foreach (['alert', 'flag'] as $name) {
+    foreach (['0', '1'] as $value) {
+        AcfContract::verify($name, ['name' => $name, 'type' => 'true_false'], $value);
+    }
+}
+foreach (['confirmatory' => ['no' => 'No', 'yes' => 'Yes'],
+          'confirmatory_lab' => ['das' => 'DAS', 'substance' => 'Substance']] as $name => $choices) {
+    $radio = compact('name', 'choices') + ['type' => 'radio', 'return_format' => 'label'];
+    foreach (array_keys($choices) as $choice) {
+        AcfContract::verify($name, $radio, $choice);
+    }
+    if ($name === 'confirmatory_lab') {
+        AcfContract::verify($name, $radio + ['allow_null' => 1], '');
+    }
 }
 
 // The database supplies completed imports in display order. WordPress decides

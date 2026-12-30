@@ -479,10 +479,7 @@ impl App {
             TabAction::Close(index) => self.close_tab(&ctx, index),
             TabAction::New(same_visit) => self.new_tab(&ctx, same_visit),
             TabAction::Batch => {
-                let selected = (0..self.tabs.len())
-                    .map(|index| Some(index) == self.active)
-                    .collect();
-                self.dialog = Some(Dialog::Batch(selected, false));
+                self.dialog = Some(Dialog::Batch(self.batch_selection()));
             }
             TabAction::None => {}
         }
@@ -652,8 +649,19 @@ impl App {
                                 ui.label(bold("Missing data", 12.0).color(INVALID));
                             }
                         } else {
-                            export =
-                                Self::footer_controls(ui, tab.is_some(), repeat, &mut self.mode);
+                            let mode = self.mode;
+                            export = Self::footer_controls(
+                                ui,
+                                tab.is_some(),
+                                repeat,
+                                &mut self.mode,
+                                self.pending_batch.is_some(),
+                            );
+                            if mode != self.mode
+                                && let Some(selection) = &mut self.pending_batch
+                            {
+                                selection.mode = self.mode;
+                            }
                         }
                     });
                 });
@@ -662,7 +670,13 @@ impl App {
         )
     }
 
-    fn footer_controls(ui: &mut Ui, enabled: bool, repeat: bool, mode: &mut export::Mode) -> bool {
+    fn footer_controls(
+        ui: &mut Ui,
+        enabled: bool,
+        repeat: bool,
+        mode: &mut export::Mode,
+        pending: bool,
+    ) -> bool {
         let width = ui.available_width();
         ui.allocate_ui_with_layout(
             vec2(width, CONTROL_HEIGHT),
@@ -672,7 +686,13 @@ impl App {
                 let button_width = (width - 380.0).clamp(104.0, 170.0);
                 let format_width = (width - button_width - 16.0).max(1.0);
                 export_format(ui, format_width, mode);
-                let title = if repeat { "Re-export" } else { "Export" };
+                let title = if pending {
+                    "Resume…"
+                } else if repeat {
+                    "Re-export"
+                } else {
+                    "Export"
+                };
                 primary_button(ui, title, button_width, enabled).clicked()
             },
         )
@@ -1354,11 +1374,31 @@ fn right_column(
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 16.0;
                 for (mail_in, label) in [(false, "At location"), (true, "Mail-in")] {
-                    let choice = ui.radio_value(&mut draft.intake.mail_in, mail_in, label);
+                    let known = draft
+                        .archive_intake
+                        .is_none_or(|a| a.sample_collection.is_some());
+                    let choice = ui.radio(known && draft.intake.mail_in == mail_in, label);
+                    if choice.clicked() {
+                        draft.intake.mail_in = mail_in;
+                        if let Some(confirmed) = &mut draft.archive_intake {
+                            confirmed.sample_collection =
+                                gydt_results_compiler::ResultsIntake::from(draft.intake)
+                                    .sample_collection;
+                        }
+                    }
                     focus_ring(ui, &choice, 5);
                 }
             });
         });
+    if draft
+        .archive_intake
+        .is_some_and(|a| a.sample_collection.is_none())
+    {
+        hint(
+            ui,
+            "Method missing from ZIP. Select a known method to include it in Results.",
+        );
+    }
     purchase_city_field(ui, draft);
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 8.0;
@@ -1385,12 +1425,19 @@ fn advanced_intake(ui: &mut Ui, draft: &mut Draft) {
         use gydt_results_compiler::Lab;
         let mut saved = draft.saved_for_confirmatory();
         let intake = &mut draft.intake;
+        let before = *intake;
+        let mut alert_clicked = false;
         ui.horizontal_wrapped(|ui| {
             ui.label("Alert recommended");
-            ui.radio_value(&mut intake.alert_recommended, false, "No");
-            ui.radio_value(&mut intake.alert_recommended, true, "Yes");
+            alert_clicked |= ui
+                .radio_value(&mut intake.alert_recommended, false, "No")
+                .clicked();
+            alert_clicked |= ui
+                .radio_value(&mut intake.alert_recommended, true, "Yes")
+                .clicked();
         });
-        if ui.checkbox(&mut saved, "Saved for confirmatory").changed() {
+        let toggled = ui.checkbox(&mut saved, "Saved for confirmatory").changed();
+        if toggled {
             draft.unknown_lab = false;
             intake.confirmatory_lab = if saved { Lab::Substance } else { Lab::None };
         }
@@ -1401,12 +1448,42 @@ fn advanced_intake(ui: &mut Ui, draft: &mut Draft) {
                 ui.radio_value(&mut intake.confirmatory_lab, Lab::Das, "DAS");
             });
             if intake.confirmatory_lab == Lab::None {
-                ui.label("The daily file records Saved, but the lab is unknown.");
+                ui.label("Saved for confirmatory, lab unknown.");
             } else {
                 draft.unknown_lab = false;
             }
         }
-        ui.checkbox(&mut intake.flag_for_review, "Flag for review");
+        let flag_changed = ui
+            .checkbox(&mut intake.flag_for_review, "Flag for review")
+            .changed();
+        if let Some(confirmed) = &mut draft.archive_intake {
+            if alert_clicked {
+                confirmed.alert = Some(intake.alert_recommended);
+            }
+            if toggled || before.confirmatory_lab != intake.confirmatory_lab {
+                confirmed.confirmatory = Some(saved);
+                confirmed.confirmatory_lab = Some(intake.confirmatory_lab);
+            }
+            if flag_changed {
+                confirmed.flag = Some(intake.flag_for_review);
+            }
+            if confirmed.alert.is_none()
+                || confirmed.confirmatory.is_none()
+                || confirmed.flag.is_none()
+            {
+                hint(
+                    ui,
+                    "Missing advanced answers stay out of Results unless edited or confirmed.",
+                );
+                if ui.button("Confirm displayed advanced answers").clicked() {
+                    confirmed.alert = Some(intake.alert_recommended);
+                    confirmed.confirmatory = Some(saved);
+                    confirmed.confirmatory_lab =
+                        (!draft.unknown_lab).then_some(intake.confirmatory_lab);
+                    confirmed.flag = Some(intake.flag_for_review);
+                }
+            }
+        }
         if draft.effects == Some(true) {
             ui.add_enabled(false, Button::new("Adverse-event category ▾"))
                 .on_disabled_hover_text("Category choices are pending.");
@@ -2884,6 +2961,7 @@ impl App {
         match action {
             ModalAction::Keep => self.dialog = Some(dialog),
             ModalAction::Dismiss => match dialog {
+                Dialog::Batch(_) => self.pending_batch = None,
                 Dialog::DiscardTab(request) => self.keep_editing(ctx, request.return_focus),
                 Dialog::Quit(request) => {
                     self.dialog = request.previous;
@@ -2964,16 +3042,9 @@ impl App {
             }
             ModalAction::ConfirmExport => self.confirm_export(ctx, dialog),
             ModalAction::Export => {
-                if let Dialog::Batch(selected, skip_draft) = dialog {
-                    let tabs = selected_tabs(&self.tabs, &selected);
-                    self.begin_export(
-                        ctx,
-                        ExportSelection {
-                            mode: self.mode,
-                            tabs,
-                            skip_draft,
-                        },
-                    );
+                if let Dialog::Batch(selection) = dialog {
+                    self.pending_batch = Some(selection.clone());
+                    self.begin_export(ctx, selection);
                 }
             }
         }
@@ -3048,7 +3119,7 @@ impl App {
                 ui.label("Return to the first sample if it’s still open, or enter separate contact details. You can also export the Results ZIP without a client draft.");
                 dialog_buttons(ui, "Back", "Skip draft", ModalAction::ConfirmExport)
             }
-            Dialog::Batch(selected, skip_draft) => self.batch_picker(ui, selected, skip_draft),
+            Dialog::Batch(selection) => self.batch_picker(ui, selection),
             Dialog::ConfirmPrepared(_, plan) => {
                 modal_title(ui, "Review export");
                 ScrollArea::vertical().max_height(230.0).show(ui, |ui| {
@@ -3108,66 +3179,92 @@ impl App {
         )
     }
 
-    fn batch_picker(
-        &self,
-        ui: &mut Ui,
-        selected: &mut [bool],
-        skip_draft: &mut bool,
-    ) -> ModalAction {
+    fn batch_picker(&self, ui: &mut Ui, selection: &mut ExportSelection) -> ModalAction {
         modal_title(ui, "Select samples to export");
-        ScrollArea::vertical().max_height(250.0).show(ui, |ui| {
-            for (chosen, tab) in selected.iter_mut().zip(&self.tabs) {
-                ui.checkbox(
-                    chosen,
-                    format!("{}  ·  Visit {}", tab.draft.tab_label(), tab.draft.visit),
-                );
+        if selection
+            .tabs
+            .iter()
+            .any(|&token| self.tab_index(token).is_none())
+        {
+            ui.colored_label(
+                INVALID,
+                "A selected tab closed. Review the remaining samples before exporting.",
+            );
+            if ui.button("Remove closed tabs from selection").clicked() {
+                selection
+                    .tabs
+                    .retain(|&token| self.tab_index(token).is_some());
             }
-        });
-        ui.label(self.mode.label());
-        if self.mode != export::Mode::Bccsu {
-            ui.checkbox(skip_draft, "Skip client draft");
         }
-        let tabs = selected_tabs(&self.tabs, selected);
-        let first = tabs
-            .first()
-            .and_then(|token| self.tabs.iter().find(|tab| tab.token == *token))
-            .map(|tab| &tab.draft);
-        let selection = ExportSelection {
-            mode: self.mode,
-            tabs,
-            skip_draft: *skip_draft,
-        };
-        let drafts = self.export_drafts(&selection);
-        let recipient = if *skip_draft || self.mode == export::Mode::Bccsu {
-            Ok(None)
-        } else {
-            drafts
-                .as_ref()
-                .map_err(|e| *e)
-                .and_then(|drafts| export::batch_recipient(drafts))
-        };
-        match (first, recipient) {
-            (Some(first), Ok(Some((channel, address)))) => {
-                if let Some(ext) = channel.extension(address) {
-                    let stem = super::model::filename_stem(&super::model::flat_text(&first.title));
-                    hint(ui, &format!("Client draft: {stem}.{ext}"));
+        ScrollArea::vertical().max_height(250.0).show(ui, |ui| {
+            for tab in &self.tabs {
+                let mut chosen = selection.tabs.contains(&tab.token);
+                if ui
+                    .checkbox(
+                        &mut chosen,
+                        format!(
+                            "{}  ·  Visit {}  ·  {}  ·  {}",
+                            tab.draft.tab_label(),
+                            tab.draft.visit,
+                            self.profile.site(tab.draft.site).label(),
+                            tab.draft.analysis_date
+                        ),
+                    )
+                    .changed()
+                {
+                    if chosen {
+                        selection.tabs.push(tab.token);
+                    } else {
+                        selection.tabs.retain(|&token| token != tab.token);
+                    }
                 }
             }
-            (_, Err(message)) => {
-                ui.label(RichText::new(message).color(INVALID));
-            }
-            _ => {}
+        });
+        let count = selection.tabs.len();
+        ui.strong(format!("{count} selected · {}", selection.mode.label()));
+        if selection.mode != export::Mode::Bccsu {
+            ui.label(if count == 1 {
+                "1 Results ZIP".into()
+            } else {
+                format!("{count} individual Results ZIPs")
+            });
+            ui.checkbox(&mut selection.skip_draft, "Skip client draft");
         }
-        let repeat = selected
+        let drafts = self.export_drafts(selection);
+        let recipient = drafts.as_ref().map_err(|e| *e).and_then(|drafts| {
+            if selection.skip_draft || selection.mode == export::Mode::Bccsu {
+                Ok(None)
+            } else {
+                export::batch_recipient(drafts)
+            }
+        });
+        match recipient {
+            Ok(Some((channel, _))) => {
+                let kind = if channel == Channel::Email {
+                    "email"
+                } else {
+                    "SMS"
+                };
+                let scope = if count > 1 { "combined" } else { "individual" };
+                ui.strong(format!("1 {scope} {kind} draft"));
+            }
+            Ok(None) => {
+                ui.label("No client draft");
+            }
+            Err(message) => {
+                ui.colored_label(INVALID, message);
+            }
+        }
+        let repeat = self
+            .tabs
             .iter()
-            .zip(&self.tabs)
-            .any(|(chosen, tab)| *chosen && self.reexport(&tab.draft));
+            .any(|tab| selection.tabs.contains(&tab.token) && self.reexport(&tab.draft));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if primary_button(
                 ui,
                 if repeat { "Re-export" } else { "Export" },
                 104.0,
-                first.is_some() && recipient.is_ok(),
+                count > 0 && recipient.is_ok(),
             )
             .clicked()
             {
@@ -3202,13 +3299,6 @@ fn package_dialog(ui: &mut Ui, date: &mut String, folder: Option<&Path>) -> Moda
         return ModalAction::Keep;
     }
     dialog_buttons(ui, "Cancel", "Package", ModalAction::Package)
-}
-
-fn selected_tabs(tabs: &[Tab], selected: &[bool]) -> Vec<u64> {
-    tabs.iter()
-        .zip(selected)
-        .filter_map(|(tab, &selected)| selected.then_some(tab.token))
-        .collect()
 }
 
 fn legacy_recovery(ui: &mut Ui, review: &super::bccsu::LegacyReview) -> ModalAction {

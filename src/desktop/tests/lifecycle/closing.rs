@@ -18,7 +18,7 @@ impl Desktop {
             .ok_or_else(|| "Expected a sample warning".into())
     }
 
-    fn enable_frames(&self) {
+    pub(super) fn enable_frames(&self) {
         ui::configure(&self.ctx);
         self.ctx.enable_accesskit();
     }
@@ -55,7 +55,7 @@ impl Desktop {
         Ok(())
     }
 
-    fn click_button(&mut self, label: &str) -> Result<()> {
+    pub(super) fn click_button(&mut self, label: &str) -> Result<()> {
         let _ = app_frame(&self.ctx, &mut self.app, Vec::new())?;
         let tree = app_frame(&self.ctx, &mut self.app, Vec::new())?;
         let (_, point) = button(&tree, label)?;
@@ -68,6 +68,7 @@ impl Desktop {
 fn complementary_exports_cover_only_captured_answers_and_clears() -> Result<()> {
     let mut desktop = Desktop::new()?;
     desktop.enable_frames();
+    desktop.export(Mode::Bccsu)?;
     desktop.edit(|draft| {
         draft.intake.mail_in = true;
         draft.intake.alert_recommended = true;
@@ -79,7 +80,10 @@ fn complementary_exports_cover_only_captured_answers_and_clears() -> Result<()> 
         assert!(warning.message().contains(label));
     }
     assert!(!warning.message().contains("notes"));
-    assert!(!desktop.csv().exists());
+    assert_eq!(
+        desktop.rows()?.first().and_then(|row| row.get(8)),
+        Some("False")
+    );
     desktop.app.close_tab(&desktop.ctx, 0);
     assert!(
         matches!(&desktop.app.dialog, Some(Dialog::DiscardTab(request)) if request.warning == warning)
@@ -120,11 +124,13 @@ fn daily_only_protects_medetomidine_photo_and_contact_without_creating_a_zip() -
     desktop.edit(|draft| {
         let [_, _, medetomidine, _] = &mut draft.strips;
         *medetomidine = Strip::Positive;
+        draft.intake.confirmatory_lab = Lab::Substance;
     })?;
     desktop.export(Mode::Bccsu)?;
     let warning = desktop.warning()?;
     for field in [
         "Medetomidine",
+        "confirmatory lab",
         "photo",
         "Contact details",
         "code word",
@@ -183,7 +189,7 @@ fn contact_entered_without_a_method_is_unsaved_until_a_draft_is_written() -> Res
 }
 
 #[test]
-fn mixed_batch_summarizes_each_sample_and_distinguishes_the_unsaved_lab() -> Result<()> {
+fn mixed_batch_saves_the_lab_and_reports_only_the_omitted_contact() -> Result<()> {
     let mut desktop = Desktop::new()?;
     desktop.edit(|draft| {
         draft.channel = Channel::None;
@@ -209,12 +215,9 @@ fn mixed_batch_summarizes_each_sample_and_distinguishes_the_unsaved_lab() -> Res
         .collect::<Vec<_>>();
     desktop.write(desktop.prepare(Mode::Combined, &mut drafts)?)?;
     let completion = desktop.app.completion.as_ref().ok_or("No batch receipt")?;
-    let [first, second] = completion.omissions.as_slice() else {
-        return Err("Expected two samples with omitted values".into());
+    let [second] = completion.omissions.as_slice() else {
+        return Err("Only the skipped client draft should be missing".into());
     };
-    assert!(
-        first.contains("-001") && first.contains("lab choice") && first.contains("only the Saved")
-    );
     assert!(
         second.contains("-002")
             && second.contains("Contact details")
@@ -233,7 +236,7 @@ fn mixed_batch_summarizes_each_sample_and_distinguishes_the_unsaved_lab() -> Res
         Some("Yes")
     );
     desktop.reopen();
-    assert!(desktop.draft()?.unknown_lab);
+    assert_eq!(desktop.draft()?.intake.confirmatory_lab, Lab::Das);
     assert!(
         desktop
             .app
@@ -273,13 +276,12 @@ fn reverted_export_still_checks_omissions_and_changed_fields() -> Result<()> {
         draft.intake.mail_in = true;
     })?;
     desktop.export(Mode::WordPress)?;
-    let omitted = desktop.warning()?;
-    assert!(omitted.message().contains("Mail-in"));
+    assert!(!desktop.close_requested()?);
     let original = desktop.draft()?.code_word.clone();
     desktop.edit(|draft| draft.code_word.push('X'))?;
     assert_eq!(desktop.warning()?, CloseWarning::Changed);
     desktop.edit(|draft| draft.code_word.clone_from(&original))?;
-    assert_eq!(desktop.warning()?, omitted);
+    assert!(!desktop.close_requested()?);
     desktop.export(Mode::Bccsu)?;
     desktop.edit(|draft| draft.code_word.clear())?;
     assert_eq!(desktop.warning()?, CloseWarning::Changed);

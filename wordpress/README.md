@@ -89,16 +89,51 @@ for files beginning with the reference. Confirm ownership and reconcile the
 files before using **Check again**. A successful check cannot verify that
 temporary files were removed. Retrying an import always takes a separate click.
 
-Format-1 ZIPs omit the collection method. New drafts use an empty or Unknown
-choice where available. If the selector needs a default, it remains **unverified**
-until staff choose a different method or explicitly confirm it. Saving an
-untouched default leaves the `_gydt_collection_unverified` metadata in place.
-Existing Results and manual entries are unchanged.
+Older format-1 ZIPs omit the collection method. New drafts from those ZIPs
+use an empty or Unknown choice where available. If the selector needs a
+default, it remains **unverified** until staff choose a different method
+or explicitly confirm it. Saving an untouched default leaves the
+`_gydt_collection_unverified` metadata in place.
 
 Today’s uploads use the Vancouver day at finalization. The count includes
 all completed Results you can read, even those you hide. **Next page** loads
 up to 25 more rows. **Clear list** hides readable uploads across all pages
 through the displayed snapshot for you only. It does not delete Results or media.
+
+## Results intake on the development branch
+
+Install the updated importer first, then update the desktop workstations.
+The optional fields extend `test_data.json` in manifest format 1. Older
+desktop identity scans can still reserve a submission number, but older
+full readers and importers can reject the extra fields. The updated importer
+accepts older ZIPs. It creates drafts only. Importing the same ZIP again
+returns the existing Result, and a changed payload with the same sample ID
+requires review. Neither path reapplies fields over staff edits.
+
+The following mapping uses the local QA Results field definitions and
+the production importer contract. Both desktop Results modes use it.
+
+| Desktop input | ZIP and WordPress destination |
+| --- | --- |
+| Submission number, visit, site | `submission_number` becomes the title. `visit` and `site` use the existing number and site selector. |
+| Analysis and collection dates | `analysis_date` and `collection_date` go to the corresponding private `_gydt_` date metadata. |
+| Collection method | `sample_collection` stores `walk-in` or `mail-in`. An explicit choice needs no unverified marker. Site and city cannot supply a missing method. |
+| Purchase city | `city` uses the existing choice keys. Omission means Vancouver. Province stays BC. |
+| Expected substance and detections | `expected_substance`, `sold_as_other` and ordered `results` rows retain substance, other text and percentage. The importer derives `expected` from catalogue IDs. |
+| Colour, texture, pill shape | `colour`, `texture`, `pill_shape` and applicable `_other` details use the existing selectors and text fields. |
+| Use and adverse events | `pre_post_consumption` stores `pre`, `post` or `n/a`. `adverse_events` stores `yes`, `no` or `na`. Other text sets `adverse_events_yes` to Other and uses the site's spelling `advertse_events_yes_other`. The disabled category control supplies no additional choices. |
+| Test strips | `fent_strip`, `benzo`, `medetomidine` and `lysergamide_strip` each store `Positive`, `Negative`, `Invalid` or `Not Used` (displayed as Blank). |
+| Alert recommended and flag for review | `alert` and `flag` are JSON booleans mapped to ACF true/false values `1` and `0`. |
+| Saved for confirmatory and lab | `confirmatory` maps a boolean to `yes` or `no`. `confirmatory_lab` maps DAS and Substance to `das` and `substance`. An explicit No can carry an empty lab. An omitted lab stays unknown. |
+| Code word, notes and attachments | `client` is the code word. `notes` holds sample notes. The photo becomes the Featured Image and OPUS uses `spectra_file`. |
+
+Absent advanced answers stay absent. The importer checks active ACF keys,
+types and choices before writing. It does not assign the public alert tag.
+The local theme's public Results templates omit the intake flags and lab,
+but can display sample codes, notes and results. Treat the ZIP as staff
+data and review site-specific visibility and media access before publishing.
+Email addresses, phone numbers, contact links, local preferences and the
+BCCSU visit clock are outside the Results contract.
 
 ## Build and validate a candidate locally
 

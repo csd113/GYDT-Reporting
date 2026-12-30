@@ -7,10 +7,11 @@ separately. The app never uploads results or sends messages.
 [Download the desktop app and matching importer](https://github.com/csd113/GYDT-Reporting/releases)
 · [WordPress setup and media access](wordpress/README.md)
 
-The WordPress Results ZIP uses a UTC export timestamp. The local visit time,
-Mail-in and advanced intake flags go only to BCCSU. Reopening a ZIP can
-recover the flags from the matching original day folder.
-Upgrade the importer before using WebP or automatic Expected matching.
+**Development branch** — Upgrade the WordPress importer before using the
+updated desktop app. Results ZIPs now include the collection method and
+advanced intake answers. The local visit time stays in BCCSU. See the
+[format and compatibility notes](wordpress/README.md#results-intake-on-the-development-branch)
+before reopening new ZIPs on older workstations.
 
 ## Inside the app
 
@@ -49,22 +50,31 @@ Enter a substance for every partly filled result row or clear the row.
 The app starts with **WordPress only**. Your choice applies to single samples
 and batches until you close the app. If OPUS is off and a spectrum
 is missing, **WordPress only** in the warning applies to this export once.
-For a batch, choose **+ → Export open samples…**. A shared draft requires
-the same visit, contact method and address for every selected sample.
+For a batch, choose **+ → Export open samples…**. For Results exports,
+**Export** also opens the picker when another open sample matches the
+active visit and contact. Check the selected count and draft type. The
+picker starts with matching open samples from the same site, analysis
+date and visit. Reopened ZIPs must be added individually. Each selected
+sample gets its own ZIP. Two or more addressed samples share one email
+or SMS draft. After fixing missing entries or choosing today's folder,
+choose **Resume…** to review the same selection. **Cancel** in the
+picker clears the pending batch.
 Linked samples use the first sample’s contact. If contact details differ
 or only some samples have a recipient, export separately or select
 **Skip client draft**. If nobody has a recipient, no draft is created.
 
 The receipt lists any unsaved entries by sample. For example, BCCSU omits
-photos and medetomidine results. Neither export keeps the lab choice, even
-when BCCSU records **Saved for confirmatory**. Choose **Go back** to edit
+photos, medetomidine results and the lab choice. The Results ZIP keeps
+the lab. BCCSU records only **Saved for confirmatory**. Choose **Go back** to edit
 or export to the other destination. When closing a tab or quitting, choose
 **Keep Editing** or explicitly discard the remaining entries.
 
 Keep identifying details out of notes, code words, photos and spectra. Contact
 details stay in local drafts outside both ZIPs. Review each `.eml` or `.txt`
 before sending. Sample notes can appear in both exports and the client draft.
-A shared draft uses the first selected submission’s filename.
+A shared draft uses the first selected submission’s filename. If a draft
+with different contents already exists, the app adds a numeric suffix to
+the new draft. Older files stay in place. Use the names on the receipt.
 
 ## Check and deliver
 
@@ -97,6 +107,10 @@ this is accurate before submitting.
   aside unfinished files. Re-enter missing results before packaging.
 - For a missing or locked spectrum, check the exact name and case, then release
   the file in OPUS. Restore changed or missing staged files before packaging.
+- On reopening, explicit Results answers take precedence in the form.
+  A matching BCCSU row keeps its own values until you review a correction.
+  Missing answers from older ZIPs stay out of WordPress re-exports until
+  you select the method or edit or confirm the advanced answers.
 - Drop a matching Results ZIP on the app to reopen it. **Keep original** uses
   its archived spectrum. **Use OPUS folder** reads a fresh match. **Remove
   from ZIP** leaves the separate file in place and requires WordPress only.

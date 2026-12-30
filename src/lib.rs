@@ -10,7 +10,7 @@ mod photo;
 mod profile;
 mod reporting;
 
-pub use reporting::{Intake, Lab, Reporting};
+pub use reporting::{CollectionMethod, Intake, Lab, Reporting, ResultsIntake};
 
 use std::path::PathBuf;
 

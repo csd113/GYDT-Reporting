@@ -48,7 +48,11 @@ impl Click {
     fn reports(&self, drafts: &[Draft]) -> Vec<Reporting> {
         drafts
             .iter()
-            .map(|draft| Reporting::new(draft.intake, self.instant, self.zone.clone()))
+            .map(|draft| {
+                let mut report = Reporting::new(draft.intake, self.instant, self.zone.clone());
+                report.results = draft.results_intake();
+                report
+            })
             .collect()
     }
 
@@ -417,6 +421,14 @@ impl Plan {
                 cleanup_warning: None,
             });
         }
+        if self.approved.filenames().any(is_message) {
+            return Err(WriteError::Prepare {
+                path: self.folder().to_owned(),
+                error: io::Error::other(
+                    "A client draft appeared. Start Export again to keep both files.",
+                ),
+            });
+        }
         let check = || {
             before_publish()?;
             if self.daily.is_none() {
@@ -452,7 +464,11 @@ pub(super) fn batch_recipient<'a>(
 ) -> std::result::Result<Option<(Channel, &'a str)>, &'static str> {
     // Linked contacts are already resolved. A missing recipient on any
     // remaining sample must never opt it into another sample's draft.
+    let mut visit = None;
+    let mut mixed = false;
     let mut recipients = drafts.into_iter().map(|draft| {
+        let key = super::VisitKey::of(draft);
+        mixed |= *visit.get_or_insert(key) != key;
         let address = draft.address.trim();
         (draft.channel != Channel::None && !address.is_empty()).then_some((draft.channel, address))
     });
@@ -460,6 +476,11 @@ pub(super) fn batch_recipient<'a>(
     if recipients.any(|other| other != recipient) {
         return Err(
             "A shared draft needs the same contact method and address on every sample. Select Skip client draft or export the samples separately.",
+        );
+    }
+    if mixed && recipient.is_some() {
+        return Err(
+            "A shared draft needs the same site, analysis date and visit. Skip the draft or export separately.",
         );
     }
     Ok(recipient)
@@ -563,9 +584,22 @@ fn export_photo(
         .transpose()
 }
 
-fn retain_matching(output: &mut PreparedExport, folder: &Path) -> Vec<(PathBuf, String)> {
+fn is_message(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("eml") || ext.eq_ignore_ascii_case("txt"))
+}
+
+fn retain_matching(
+    output: &mut PreparedExport,
+    folder: &Path,
+    combined: bool,
+) -> Vec<(PathBuf, String)> {
     let mut retained = Vec::new();
     output.skip_published(|name, bytes| {
+        if !combined && !is_message(name) {
+            return false;
+        }
         let path = folder.join(name);
         let Ok(prior) = archive::read_file(&path, 5 * 1024 * 1024, "existing export") else {
             return false;
@@ -622,11 +656,13 @@ fn prepare_files(
             export_photo(drafts, index, destination.use_webp)
         })?;
         let (attachments, review_spectra) = attachment_summary(drafts, &output);
-        let retained = if selection.mode == Mode::Combined {
-            retain_matching(&mut output, folder)
-        } else {
-            Vec::new()
-        };
+        output.preserve_drafts(|name, bytes| {
+            let path = folder.join(name);
+            matches!(path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound)
+                || archive::read_file(&path, 5 * 1024 * 1024, "client draft")
+                    .is_ok_and(|old| old == bytes)
+        })?;
+        let retained = retain_matching(&mut output, folder, selection.mode == Mode::Combined);
         let inspection = destination.app_data.as_deref().map_or_else(
             || output.inspect_folder(folder),
             |data| output.inspect_with_local_staging(folder, data),
@@ -697,11 +733,7 @@ pub(super) fn prepare_at(
         .map(|draft| draft.id)
         .collect::<Vec<_>>();
     let (spectra, opus) = selected_spectra(drafts, destination)?;
-    let reports = if selection.mode == Mode::WordPress {
-        Vec::new()
-    } else {
-        destination.click.reports(drafts)
-    };
+    let reports = destination.click.reports(drafts);
     let request = ExportRequest {
         contact: Contact::WordPressOnly,
         exported_at: Timestamp::now(),

@@ -272,21 +272,40 @@ fn same_visit_purchase_city_comes_from_the_first_contact_and_exports_independent
         })?;
     }
 
-    let selection = export::Selection {
-        tabs: desktop.app.tabs.iter().map(|tab| tab.token).collect(),
-        mode: Mode::WordPress,
-        skip_draft: false,
-    };
-    let mut drafts = desktop.app.export_drafts(&selection)?;
-    let prepared = export::prepare(
-        &selection,
-        &mut drafts,
-        &desktop.folder,
-        &[],
-        &desktop.app.profile,
-        None,
-    )?;
-    assert_eq!(prepared.plan.write()?.written.len(), 4);
+    desktop.enable_frames();
+    desktop.app.dialog = None;
+    desktop.app.book.settings.attach_opus = false;
+    desktop.app.book.settings.folder_day = None;
+    let tokens: Vec<_> = desktop.app.tabs.iter().map(|tab| tab.token).collect();
+    desktop.click_button("Export")?;
+    desktop.click_button("Export")?;
+    assert!(matches!(desktop.app.dialog, Some(Dialog::ExportFolder)));
+    desktop.click_button("Cancel")?;
+    desktop.app.book.settings.folder_day = Some(desktop.day.to_string());
+    // Another tab with the same visit cannot join an interrupted selection.
+    let mut extra = desktop.sample(4)?;
+    extra.analysis_date = desktop.day.to_string();
+    desktop
+        .app
+        .push_tab(&desktop.ctx, extra, TabOrigin::Recorded);
+    desktop.click_button("Resume…")?;
+    assert!(
+        matches!(&desktop.app.dialog, Some(Dialog::Batch(selection)) if selection.tabs == tokens)
+    );
+    desktop.click_button("Export")?;
+    desktop.poll()?;
+    desktop.poll()?;
+    assert_eq!(
+        desktop
+            .app
+            .completion
+            .as_ref()
+            .ok_or("Missing receipt")?
+            .files
+            .len(),
+        4
+    );
+    assert!(desktop.app.pending_batch.is_none());
     assert!(desktop.file("eml").is_file());
     for (tab, city) in desktop
         .app
@@ -374,7 +393,7 @@ fn reopened_correction_preserves_intake_click_and_multiline_notes() -> Result<()
     assert_eq!(archived.notes, original.notes);
     assert!(archived.intake.mail_in && archived.intake.alert_recommended);
     assert!(archived.intake.flag_for_review && archived.saved_for_confirmatory());
-    assert_eq!(archived.intake.confirmatory_lab, Lab::None);
+    assert_eq!(archived.intake.confirmatory_lab, Lab::Das);
     desktop.export(Mode::Combined)?;
     assert_eq!(fs::read(desktop.file("zip"))?, zip);
     assert_eq!(fs::read(desktop.csv())?, csv);
@@ -409,6 +428,25 @@ fn reopened_correction_preserves_intake_click_and_multiline_notes() -> Result<()
     let prior: Value = serde_json::from_slice(&journal)?;
     let after: Value = serde_json::from_slice(&fs::read(desktop.index())?)?;
     assert_eq!(prior.get("entries"), after.get("entries"));
+    Ok(())
+}
+
+#[test]
+fn wordpress_mail_in_survives_an_older_walk_in_row_for_the_same_uuid() -> Result<()> {
+    let mut desktop = Desktop::new()?;
+    desktop.export(Mode::Bccsu)?;
+    let original = fs::read(desktop.csv())?;
+    let id = desktop.draft()?.id;
+    desktop.edit(|draft| draft.intake.mail_in = true)?;
+    desktop.export(Mode::WordPress)?;
+    desktop.app.tabs.clear();
+    desktop.app.open_zip(&desktop.ctx, &desktop.file("zip"));
+    assert!(desktop.draft()?.intake.mail_in);
+    desktop.export(Mode::WordPress)?;
+    let reopened = crate::desktop::archive::reopen(&desktop.file("zip"), &desktop.app.profile)?;
+    assert_eq!(reopened.id, id);
+    assert!(reopened.intake.mail_in);
+    assert_eq!(fs::read(desktop.csv())?, original);
     Ok(())
 }
 

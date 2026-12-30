@@ -171,6 +171,11 @@ pub(super) struct ArchivedSpectrum {
 pub(super) struct Draft {
     #[serde(default)]
     pub(super) intake: gydt_results_compiler::Intake,
+    // Missing archive answers stay unconfirmed even if a daily row supplies a value.
+    #[serde(skip)]
+    pub(super) archive_intake: Option<gydt_results_compiler::ResultsIntake>,
+    #[serde(skip)]
+    pub(super) daily_intake: Option<[bool; 4]>,
     // In-memory projection of the opened form, independent of the current daily row.
     #[serde(skip)]
     pub(super) archive_answers: Option<Arc<csv::StringRecord>>,
@@ -218,6 +223,8 @@ impl Draft {
     pub(super) fn fresh(site: Site, day: Date) -> Result<Self> {
         Ok(Self {
             intake: gydt_results_compiler::Intake::default(),
+            archive_intake: None,
+            daily_intake: None,
             archive_answers: None,
             unknown_lab: false,
             id: gydt_results_compiler::new_sample_id()?,
@@ -259,6 +266,22 @@ impl Draft {
         } else {
             &self.title
         }
+    }
+
+    pub(super) fn results_intake(&self) -> gydt_results_compiler::ResultsIntake {
+        let mut answers = gydt_results_compiler::ResultsIntake::from(self.intake);
+        if self.unknown_lab {
+            answers.confirmatory = Some(true);
+            answers.confirmatory_lab = None;
+        }
+        if let Some(confirmed) = self.archive_intake {
+            answers.sample_collection = confirmed.sample_collection.and(answers.sample_collection);
+            answers.alert = confirmed.alert.and(answers.alert);
+            answers.confirmatory = confirmed.confirmatory.and(answers.confirmatory);
+            answers.confirmatory_lab = confirmed.confirmatory_lab.and(answers.confirmatory_lab);
+            answers.flag = confirmed.flag.and(answers.flag);
+        }
+        answers
     }
 
     pub(super) fn saved_for_confirmatory(&self) -> bool {

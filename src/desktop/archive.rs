@@ -6,7 +6,9 @@ use std::{
     path::Path,
 };
 
-use gydt_results_compiler::{Catalogue, Profile, live_textures};
+use gydt_results_compiler::{
+    Catalogue, CollectionMethod, Intake, Lab, Profile, ResultsIntake, live_textures,
+};
 use jiff::{Timestamp, tz::TimeZone};
 use serde::{
     Deserialize, Deserializer,
@@ -464,37 +466,47 @@ impl Manifest {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Payload {
+    #[serde(default, deserialize_with = "present_choice")]
+    sample_collection: Option<CollectionMethod>,
+    #[serde(default, deserialize_with = "present")]
+    alert: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    confirmatory: Option<bool>,
+    #[serde(default, deserialize_with = "present_choice")]
+    confirmatory_lab: Option<Lab>,
+    #[serde(default, deserialize_with = "present")]
+    flag: Option<bool>,
     submission_number: String,
     visit: u32,
     site: String,
     analysis_date: String,
     collection_date: String,
-    #[serde(default, deserialize_with = "optional_string")]
+    #[serde(default, deserialize_with = "present")]
     city: Option<String>,
     expected_substance: String,
-    #[serde(default, deserialize_with = "optional_string")]
+    #[serde(default, deserialize_with = "present")]
     sold_as_other: Option<String>,
     results: Vec<Detection>,
     colour: String,
-    #[serde(default, deserialize_with = "optional_string")]
+    #[serde(default, deserialize_with = "present")]
     colour_other: Option<String>,
     texture: String,
-    #[serde(default, deserialize_with = "optional_string")]
+    #[serde(default, deserialize_with = "present")]
     texture_other: Option<String>,
-    #[serde(default, deserialize_with = "optional_string")]
+    #[serde(default, deserialize_with = "present")]
     pill_shape: Option<String>,
-    #[serde(default, deserialize_with = "optional_string")]
+    #[serde(default, deserialize_with = "present")]
     pill_shape_other: Option<String>,
     pre_post_consumption: String,
     adverse_events: String,
-    #[serde(default, deserialize_with = "optional_string")]
+    #[serde(default, deserialize_with = "present")]
     advertse_events_yes_other: Option<String>,
     fent_strip: Strip,
     benzo: Strip,
     medetomidine: Strip,
     lysergamide_strip: Strip,
     client: String,
-    #[serde(default, deserialize_with = "optional_string")]
+    #[serde(default, deserialize_with = "present")]
     notes: Option<String>,
 }
 
@@ -503,14 +515,23 @@ struct Payload {
 struct Detection {
     substance: String,
     percentage: String,
-    #[serde(default, deserialize_with = "optional_string")]
+    #[serde(default, deserialize_with = "present")]
     other: Option<String>,
 }
 
-fn optional_string<'de, D: Deserializer<'de>>(
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     deserializer: D,
-) -> std::result::Result<Option<String>, D::Error> {
-    String::deserialize(deserializer).map(Some)
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
+// Serde also accepts externally tagged objects for unit variants. Results
+// choices must be JSON strings, just as in the WordPress contract.
+fn present_choice<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    let choice = String::deserialize(deserializer)?;
+    T::deserialize(serde::de::value::StringDeserializer::new(choice)).map(Some)
 }
 
 impl Payload {
@@ -531,10 +552,27 @@ impl Payload {
         if used.is_none() && effects.is_some() {
             return Err("The ZIP answers unexpected effects without answering sample use.".into());
         }
+        let answers = ResultsIntake {
+            sample_collection: self.sample_collection,
+            alert: self.alert,
+            confirmatory: self.confirmatory,
+            confirmatory_lab: self.confirmatory_lab,
+            flag: self.flag,
+        };
+        if !answers.valid() {
+            return Err("The ZIP has inconsistent confirmatory lab answers.".into());
+        }
         Ok(Draft {
-            intake: gydt_results_compiler::Intake::default(),
+            intake: Intake {
+                mail_in: self.sample_collection == Some(CollectionMethod::MailIn),
+                alert_recommended: self.alert.unwrap_or_default(),
+                confirmatory_lab: self.confirmatory_lab.unwrap_or_default(),
+                flag_for_review: self.flag.unwrap_or_default(),
+            },
+            archive_intake: Some(answers),
+            daily_intake: None,
             archive_answers: None,
-            unknown_lab: false,
+            unknown_lab: self.confirmatory == Some(true) && self.confirmatory_lab.is_none(),
             id,
             title: self.submission_number,
             suggested_title: None,

@@ -258,7 +258,7 @@ enum Dialog {
     MissingSpectrum(Selection),
     #[cfg(target_os = "windows")]
     Webcam(Box<webcam::Preview>),
-    Batch(Vec<bool>, bool),
+    Batch(Selection),
     ConfirmPrepared(Job, Box<Plan>),
     Overwrite(Job, Box<Plan>),
     Partial(Job, Box<Plan>, String),
@@ -322,6 +322,7 @@ struct App {
     worker: Worker,
     mode: export::Mode,
     export_click: Option<export::Click>,
+    pending_batch: Option<Selection>,
     completion: Option<Completion>,
     status: Option<String>,
     save_error: Option<String>,
@@ -366,6 +367,7 @@ impl App {
             worker: Worker::default(),
             mode: export::Mode::default(),
             export_click: None,
+            pending_batch: None,
             completion: None,
             status: None,
             save_error: None,
@@ -463,6 +465,16 @@ impl App {
         });
         let (source, _) = sources.next()?;
         sources.next().is_none().then_some(source)
+    }
+
+    fn visit_recipient(&self, index: usize) -> Option<(model::Channel, &str)> {
+        let tab = self.tabs.get(index)?;
+        let source = if tab.contact_source.is_some() {
+            self.tabs.get(self.contact_source_index(index)?)?
+        } else {
+            tab
+        };
+        Some((source.draft.channel, source.draft.address.trim()))
     }
 
     fn active_intake(&self, day: Date) -> Option<VisitDefaults<'_>> {
@@ -1205,16 +1217,44 @@ impl App {
         self.dialog = Some(Dialog::Package(day, settings.folder.clone()));
     }
 
+    fn batch_selection(&self) -> Selection {
+        if let Some(selection) = &self.pending_batch {
+            return selection.clone();
+        }
+        let active = self.active.and_then(|index| self.tabs.get(index));
+        let visit = active
+            .filter(|tab| tab.origin != TabOrigin::Archive)
+            .and_then(|tab| VisitKey::of(&tab.draft));
+        let recipient = self.active.and_then(|index| self.visit_recipient(index));
+        let tabs = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(index, tab)| {
+                let same_visit = self.mode != export::Mode::Bccsu
+                    && visit.is_some()
+                    && tab.origin != TabOrigin::Archive
+                    && VisitKey::of(&tab.draft) == visit
+                    && recipient.is_some()
+                    && self.visit_recipient(index) == recipient;
+                (self.active == Some(index) || same_visit).then_some(tab.token)
+            })
+            .collect();
+        Selection {
+            tabs,
+            mode: self.mode,
+            skip_draft: false,
+        }
+    }
+
     fn export_active(&mut self, ctx: &Context) {
-        if let Some(token) = self.active_token() {
-            self.begin_export(
-                ctx,
-                Selection {
-                    tabs: vec![token],
-                    mode: self.mode,
-                    skip_draft: false,
-                },
-            );
+        let selection = self.batch_selection();
+        if self.pending_batch.is_some() || selection.tabs.len() > 1 {
+            self.dialog = Some(Dialog::Batch(selection));
+            return;
+        }
+        if !selection.tabs.is_empty() {
+            self.begin_export(ctx, selection);
         }
     }
 
@@ -1266,6 +1306,20 @@ impl App {
     }
 
     fn resume_export(&mut self, ctx: &Context, selection: Selection) {
+        if self.pending_batch.is_some() || selection.tabs.len() > 1 {
+            self.pending_batch = Some(selection.clone());
+        }
+        if selection
+            .tabs
+            .iter()
+            .any(|&token| self.tab_index(token).is_none())
+        {
+            self.notice(
+                "Selection changed",
+                "A selected sample closed. Review the batch before exporting.",
+            );
+            return;
+        }
         let Some(click) = self.export_click.clone() else {
             self.notice("Missing visit time", "Click Export again.");
             return;
@@ -1295,6 +1349,24 @@ impl App {
             self.dialog = Some(Dialog::ContactUnavailable(selection));
             return;
         };
+        if !selection.skip_draft
+            && selection.mode != export::Mode::Bccsu
+            && let Err(message) = export::batch_recipient(&drafts)
+        {
+            self.notice("Check the client draft", message);
+            return;
+        }
+        self.prepare_selection(ctx, selection, click, folder, drafts);
+    }
+
+    fn prepare_selection(
+        &mut self,
+        ctx: &Context,
+        selection: Selection,
+        click: export::Click,
+        folder: PathBuf,
+        drafts: Vec<Draft>,
+    ) {
         let opus_folder = match self.export_opus_folder(&drafts, &folder, selection.mode) {
             Ok(folder) => folder,
             Err(error) => {
@@ -1734,6 +1806,7 @@ impl App {
             ));
         }
         self.rescan();
+        self.pending_batch = None;
         self.completion = Some(Completion {
             mode: job.selection.mode,
             folder: plan.folder().to_owned(),

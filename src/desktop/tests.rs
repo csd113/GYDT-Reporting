@@ -216,11 +216,35 @@ fn desktop_reopens_exported_zip_with_same_identity_and_no_contact() -> Result<()
     assert_eq!(stored.id, draft.id);
     assert_eq!(stored.title, draft.title);
     assert_eq!(
-        (stored.analysis_date, stored.collection_date),
-        (draft.analysis_date, draft.collection_date)
+        (&stored.analysis_date, &stored.collection_date),
+        (&draft.analysis_date, &draft.collection_date)
     );
     assert_eq!(stored.rows, draft.rows);
     assert_eq!(stored.strips, draft.strips);
+    assert_eq!(
+        stored.results_intake(),
+        gydt_results_compiler::ResultsIntake::default()
+    );
+    let reexport = tempfile::tempdir()?;
+    let selection = super::export::Selection {
+        tabs: vec![0],
+        mode: super::export::Mode::WordPress,
+        skip_draft: true,
+    };
+    super::export::prepare(
+        &selection,
+        &mut [stored.clone()],
+        reexport.path(),
+        &[],
+        &catalogue,
+        None,
+    )?
+    .plan
+    .write()?;
+    assert_eq!(
+        reopen(&reexport.path().join(format!("{stem}.zip")), &catalogue)?.results_intake(),
+        stored.results_intake()
+    );
     assert!(stored.exported);
     assert_eq!(stored.channel, Channel::None);
     assert_eq!(stored.address, "");
@@ -370,27 +394,39 @@ fn desktop_rejects_invalid_json_and_unsupported_zip_before_populating_form() -> 
     repackage(&invalid, &broken)?;
     assert!(reopen(&invalid, &catalogue).is_err());
 
-    let mut broken = original;
-    let item = broken
-        .iter_mut()
-        .find(|(name, _)| name == "test_data.json")
-        .ok_or("missing data")?;
-    let mut invalid_payload: Value = serde_json::from_slice(&item.1)?;
-    *invalid_payload.get_mut("notes").ok_or("missing notes")? = Value::Null;
-    item.1 = serde_json::to_vec(&invalid_payload)?;
-    let mut adjusted = manifest;
-    *adjusted
-        .get_mut("files")
-        .and_then(|files| files.get_mut("test_data.json"))
-        .ok_or("missing member metadata")? =
-        json!({ "bytes": item.1.len(), "sha256": digest(&item.1) });
-    let item = broken
-        .iter_mut()
-        .find(|(name, _)| name == "manifest.json")
-        .ok_or("missing manifest")?;
-    item.1 = serde_json::to_vec(&adjusted)?;
-    repackage(&invalid, &broken)?;
-    assert!(reopen(&invalid, &catalogue).is_err());
+    for (field, invalid_value) in [
+        ("notes", Value::Null),
+        ("sample_collection", Value::Null),
+        ("sample_collection", json!("mail")),
+        ("sample_collection", json!({"mail-in": null})),
+        ("flag", json!(0)),
+        ("confirmatory_lab", json!("DAS")),
+    ] {
+        let mut broken = original.clone();
+        let item = broken
+            .iter_mut()
+            .find(|(name, _)| name == "test_data.json")
+            .ok_or("missing data")?;
+        let mut invalid_payload: Value = serde_json::from_slice(&item.1)?;
+        invalid_payload
+            .as_object_mut()
+            .ok_or("missing data")?
+            .insert(field.into(), invalid_value);
+        item.1 = serde_json::to_vec(&invalid_payload)?;
+        let mut adjusted = manifest.clone();
+        *adjusted
+            .get_mut("files")
+            .and_then(|files| files.get_mut("test_data.json"))
+            .ok_or("missing member metadata")? =
+            json!({ "bytes": item.1.len(), "sha256": digest(&item.1) });
+        let item = broken
+            .iter_mut()
+            .find(|(name, _)| name == "manifest.json")
+            .ok_or("missing manifest")?;
+        item.1 = serde_json::to_vec(&adjusted)?;
+        repackage(&invalid, &broken)?;
+        assert!(reopen(&invalid, &catalogue).is_err());
+    }
     Ok(())
 }
 
@@ -1307,11 +1343,14 @@ fn stage_opus_wordpress_qa() -> Result<()> {
     fs::create_dir(&destination)?;
     let profile = Profile::embedded()?;
     let mut draft = super::archive::reopen(std::path::Path::new(&input), &profile)?;
-    draft.title = "3-993-2026-11-26-897".into();
-    fs::write(
-        source.join(format!("{}.0", draft.title)),
-        b"\0Synthetic OPUS QA binary\xff",
-    )?;
+    // Preserve the exact name and bytes of any existing OPUS member.
+    if draft.spectrum.is_none() {
+        draft.title = "3-993-2026-11-26-897".into();
+        fs::write(
+            source.join(format!("{}.0", draft.title)),
+            b"\0Synthetic OPUS QA binary\xff",
+        )?;
+    }
     let selection = super::export::Selection {
         tabs: vec![0],
         mode: super::export::Mode::WordPress,
@@ -1603,7 +1642,9 @@ fn button(
     let (id, node) = tree
         .nodes
         .iter()
-        .find(|(_, node)| node.role() == Role::Button && node.label() == Some(label))
+        .find(|(_, node)| {
+            node.role() == Role::Button && !node.is_disabled() && node.label() == Some(label)
+        })
         .ok_or_else(|| format!("Missing button {label}"))?;
     let rect = node.bounds().ok_or("Missing button bounds")?;
     // AccessKit exposes these eGUI point coordinates as f64.
@@ -2068,9 +2109,12 @@ fn canceled_and_failed_exports_release_the_number_but_a_commit_keeps_it() -> Res
     assert_eq!(number_at(&app, 0)?, first);
     fill_numbered_sample(&mut app, 0)?;
     app.dialog = None;
-    app.book.settings.attach_opus = false;
-    let client_draft = output.path().join(format!("{first}.eml"));
-    fs::write(&client_draft, b"synthetic conflict")?;
+    let source = root.path().join("instrument");
+    fs::create_dir(&source)?;
+    fs::write(source.join(format!("{first}.0")), b"synthetic spectrum")?;
+    app.book.settings.opus_folder = Some(source);
+    let existing = output.path().join(format!("{first}.0"));
+    fs::write(&existing, b"synthetic conflict")?;
     app.export_active(&ctx);
     let event = worker_event(&mut app)?;
     app.handle_export(&ctx, event);
@@ -2078,7 +2122,8 @@ fn canceled_and_failed_exports_release_the_number_but_a_commit_keeps_it() -> Res
     let _ = app_frame(&ctx, &mut app, Vec::new())?;
     let _ = app_frame(&ctx, &mut app, press(eframe::egui::Key::Escape))?;
     assert!(app.dialog.is_none());
-    assert_eq!(fs::read(&client_draft)?, b"synthetic conflict");
+    assert_eq!(fs::read(&existing)?, b"synthetic conflict");
+    app.book.settings.attach_opus = false;
     assert!(app.book.history.is_empty());
     app.discard_tab(&ctx, app.active_token().ok_or("Missing canceled tab")?);
 
@@ -2086,7 +2131,8 @@ fn canceled_and_failed_exports_release_the_number_but_a_commit_keeps_it() -> Res
     assert_eq!(number_at(&app, 0)?, first);
     fill_numbered_sample(&mut app, 0)?;
     app.dialog = None;
-    fs::remove_file(&client_draft)?;
+    let client_draft = output.path().join(format!("{first}.eml"));
+    fs::write(&client_draft, b"synthetic conflict")?;
     app.export_active(&ctx);
     for _ in 0..2 {
         let event = worker_event(&mut app)?;
@@ -2094,6 +2140,8 @@ fn canceled_and_failed_exports_release_the_number_but_a_commit_keeps_it() -> Res
     }
     assert!(app.completion.is_some());
     let zip = output.path().join(format!("{first}.zip"));
+    assert_eq!(fs::read(&client_draft)?, b"synthetic conflict");
+    assert!(output.path().join(format!("{first}-2.eml")).is_file());
     assert!(zip.is_file());
     fs::remove_file(zip)?;
     let prefix = app
@@ -2217,7 +2265,7 @@ fn combined_export_retries_and_packages_the_same_sample_without_contact_details(
     assert!(app.completion.is_some());
     let original = fs::read(&zip)?;
     let reopened = reopen(&zip, &app.profile)?;
-    assert!(reopened.address.is_empty() && !reopened.intake.mail_in);
+    assert!(reopened.address.is_empty() && reopened.intake.mail_in);
     let payload: serde_json::Value = serde_json::from_reader(
         zip::ZipArchive::new(fs::File::open(&zip)?)?.by_name("test_data.json")?,
     )?;
@@ -2312,16 +2360,13 @@ fn missing_opus_offers_wordpress_for_this_export_only() -> Result<()> {
     }
     let completion = app.completion.as_ref().ok_or("Missing fallback receipt")?;
     assert!(completion.mode == Mode::WordPress);
+    assert_eq!(completion.omissions, Vec::<String>::new());
+    assert_eq!(app.tabs.last().and_then(super::Tab::close_warning), None);
     assert!(
-        completion
-            .omissions
-            .iter()
-            .any(|message| message.contains("Mail-in"))
+        reopen(&output.path().join("Synthetic-001.zip"), &app.profile)?
+            .intake
+            .mail_in
     );
-    assert!(matches!(
-        app.tabs.last().and_then(super::Tab::close_warning),
-        Some(super::CloseWarning::Omitted(_))
-    ));
     assert!(output.path().join("Synthetic-001.zip").is_file());
     assert!(output.path().join("Synthetic-001.eml").is_file());
     assert_eq!(fs::read_dir(output.path())?.count(), 2);

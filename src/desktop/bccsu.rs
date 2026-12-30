@@ -357,10 +357,22 @@ impl Ledger {
             return Ok(None);
         };
         let reference = Reference::new(folder, self.index.day.parse()?)?;
-        draft.intake.mail_in = row.get(8) == Some("True");
-        draft.intake.alert_recommended = row.get(17) == Some("Yes");
-        draft.unknown_lab = row.get(19) == Some("Yes");
-        draft.intake.flag_for_review = row.get(21) == Some("Yes");
+        let daily = daily_intake(row);
+        draft.daily_intake = Some(daily);
+        let [mail, alert, saved, flag] = daily;
+        let confirmed = draft.archive_intake.unwrap_or_default();
+        if confirmed.sample_collection.is_none() {
+            draft.intake.mail_in = mail;
+        }
+        if confirmed.alert.is_none() {
+            draft.intake.alert_recommended = alert;
+        }
+        if confirmed.confirmatory.is_none() {
+            draft.unknown_lab = saved;
+        }
+        if confirmed.flag.is_none() {
+            draft.intake.flag_for_review = flag;
+        }
         if let Some(notes) = row.get(58)
             && flat_text(notes) == draft.notes
         {
@@ -371,7 +383,11 @@ impl Ledger {
                 .iter()
                 .enumerate()
                 .map(|(column, field)| match column {
-                    8 | 17 | 19 | 21 => row.get(column).unwrap_or(field),
+                    // Compare edits to the displayed form, never a conflicting destination.
+                    8 if confirmed.sample_collection.is_none() => row.get(column).unwrap_or(field),
+                    17 if confirmed.alert.is_none() => row.get(column).unwrap_or(field),
+                    19 if draft.unknown_lab => "Yes",
+                    21 if confirmed.flag.is_none() => row.get(column).unwrap_or(field),
                     58 => &draft.notes,
                     _ => field,
                 })
@@ -661,11 +677,12 @@ impl Batch {
             } else if draft.exported || history.iter().any(|record| record.id == sample.id) {
                 let row = &sample.row;
                 review.push(format!(
-                    "{title} · First BCCSU report here, {destination}. Confirm there is no earlier report elsewhere. A Results ZIP does not record intake. Review Mail-in {}, Alert recommended {}, Saved for confirmatory {}, Flag for review {}.",
+                    "{title} · First BCCSU report here, {destination}. Confirm there is no earlier report elsewhere. Review Mail-in {}, Alert recommended {}, Saved for confirmatory {}, Flag for review {}.",
                     row.get(8).unwrap_or_default(), row.get(17).unwrap_or_default(),
                     row.get(19).unwrap_or_default(), row.get(21).unwrap_or_default()
                 ));
             }
+            draft.daily_intake = Some(daily_intake(&sample.row));
         }
         Ok(Self {
             reference,
@@ -681,6 +698,15 @@ impl Batch {
         }
         Ok(())
     }
+}
+
+fn daily_intake(row: &StringRecord) -> [bool; 4] {
+    [
+        row.get(8) == Some("True"),
+        row.get(17) == Some("Yes"),
+        row.get(19) == Some("Yes"),
+        row.get(21) == Some("Yes"),
+    ]
 }
 
 fn correction(

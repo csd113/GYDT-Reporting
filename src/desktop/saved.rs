@@ -1,6 +1,6 @@
 //! Session-only coverage of fields that are not common to both exports.
 //! An export of one destination must not clear edits to the other's answers.
-use gydt_results_compiler::Lab;
+use gydt_results_compiler::{Lab, ResultsIntake};
 
 use super::{
     Draft,
@@ -15,7 +15,7 @@ struct FormState {
     fields: String,
     photo: Option<String>,
     spectrum: Option<SpectrumChoice>,
-    unknown_lab: bool,
+    intake: ResultsIntake,
     linked: bool,
 }
 
@@ -43,7 +43,7 @@ impl FormState {
             fields: digest(&serde_json::to_vec(&fields).ok()?),
             photo: draft.photo.as_ref().map(PhotoCopy::identity),
             spectrum: draft.spectrum.as_ref().map(|spectrum| spectrum.choice),
-            unknown_lab: draft.unknown_lab,
+            intake: draft.results_intake(),
             linked,
         })
     }
@@ -51,6 +51,7 @@ impl FormState {
 
 #[derive(Default)]
 struct WordPress {
+    intake: Option<ResultsIntake>,
     medetomidine: Strip,
     photo: Option<String>,
     collection_date: Option<String>,
@@ -62,6 +63,7 @@ impl WordPress {
     fn from_draft(draft: &Draft) -> Self {
         let [_, _, medetomidine, _] = draft.strips;
         Self {
+            intake: Some(draft.results_intake()),
             medetomidine,
             photo: draft.photo.as_ref().map(PhotoCopy::identity),
             collection_date: (draft.collection_date != draft.analysis_date)
@@ -73,7 +75,26 @@ impl WordPress {
 
     fn missing(&self, draft: &Draft) -> Vec<&'static str> {
         let current = Self::from_draft(draft);
+        let next = draft.results_intake();
+        let prior = self.intake.unwrap_or(next);
         [
+            (
+                prior.sample_collection != next.sample_collection,
+                "collection method",
+            ),
+            (prior.alert != next.alert, "Alert recommended"),
+            (
+                prior.confirmatory != next.confirmatory,
+                "Saved for confirmatory",
+            ),
+            (prior.flag != next.flag, "Flag for review"),
+            (
+                self.intake
+                    .map_or(draft.intake.confirmatory_lab != Lab::None, |saved| {
+                        saved.confirmatory_lab != next.confirmatory_lab
+                    }),
+                "confirmatory lab",
+            ),
             (
                 self.medetomidine != current.medetomidine,
                 "Medetomidine strip",
@@ -111,7 +132,7 @@ pub(super) struct Saved {
     pub(super) revision: Option<u64>,
     form: Option<FormState>,
     wordpress: WordPress,
-    daily: [bool; 4],
+    daily: Option<[bool; 4]>,
     recipient: Option<(Channel, String)>,
 }
 
@@ -121,7 +142,7 @@ impl Saved {
             revision: Some(0),
             form: FormState::capture(draft, false),
             wordpress: WordPress::from_draft(draft),
-            daily: intake(draft),
+            daily: draft.daily_intake,
             recipient: None,
         }
     }
@@ -158,7 +179,7 @@ impl Saved {
             }
         }
         if mode != Mode::WordPress {
-            self.daily = intake(draft);
+            self.daily = Some(draft.daily_intake.unwrap_or_else(|| intake(draft)));
         }
     }
 
@@ -171,7 +192,7 @@ impl Saved {
             "Flag for review",
         ]
         .into_iter()
-        .zip(self.daily.into_iter().zip(intake(draft)))
+        .zip(self.daily.into_iter().flatten().zip(intake(draft)))
         .filter_map(|(label, (prior, current))| (prior != current).then_some(label))
         .collect::<Vec<_>>();
         if !daily.is_empty() {
@@ -186,9 +207,6 @@ impl Saved {
                 "Still missing from a WordPress ZIP — {}.",
                 wordpress.join(", ")
             ));
-        }
-        if draft.intake.confirmatory_lab != Lab::None {
-            messages.push("The lab choice stays in this tab. BCCSU records only the Saved for confirmatory flag.".into());
         }
         if entered_contact(draft).is_some_and(|current| self.recipient.as_ref() != Some(&current)) {
             messages.push("Contact details have no matching client draft.".into());

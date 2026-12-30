@@ -1,0 +1,81 @@
+diff --git a/acf-contract.php b/acf-contract.php
+index 7bc1263..8e4a38a 100644
+--- a/acf-contract.php
++++ b/acf-contract.php
+@@ -78 +78 @@ final class AcfContract
+-    // Format 1 carries a site, never a collection method. Prefer an existing
++    // For older ZIPs without a collection method, prefer an existing
+@@ -134,0 +135,2 @@ final class AcfContract
++            'alert', 'flag' => 'true_false',
++            'confirmatory', 'confirmatory_lab' => 'radio',
+@@ -167 +169,10 @@ final class AcfContract
+-        if (($field['return_format'] ?? null) !== 'value' || !is_array($field['choices'] ?? null)
++        if ($type === 'true_false') {
++            return empty($field['readonly']) && empty($field['disabled']) && in_array($value, ['0', '1'], true)
++                && ($value === '1' || empty($field['required']));
++        }
++        // Confirmatory radio fields return labels to templates but store choice keys.
++        $confirmation = in_array($field['name'] ?? null, ['confirmatory', 'confirmatory_lab'], true);
++        if ($confirmation && (!empty($field['readonly']) || !empty($field['disabled']))) {
++            return false;
++        }
++        if (($field['return_format'] ?? null) !== ($confirmation ? 'label' : 'value') || !is_array($field['choices'] ?? null)
+@@ -175 +186,2 @@ final class AcfContract
+-        if (($field['name'] ?? null) === 'sample_collection' && $type === 'select' && $value === ''
++        if ((($field['name'] ?? null) === 'sample_collection' && $type === 'select'
++                || ($field['name'] ?? null) === 'confirmatory_lab' && $type === 'radio') && $value === ''
+diff --git a/contract.php b/contract.php
+index be5f25a..bad83af 100644
+--- a/contract.php
++++ b/contract.php
+@@ -20,0 +21,2 @@ final class Package
++        'sample_collection' => ['walk-in', 'mail-in'],
++        'confirmatory_lab' => ['', 'DAS', 'Substance'],
+@@ -201,0 +204 @@ final class Package
++            'sample_collection', 'alert', 'flag', 'confirmatory', 'confirmatory_lab',
+@@ -219,0 +223,9 @@ final class Package
++        foreach (['alert', 'flag', 'confirmatory'] as $key) {
++            if (array_key_exists($key, $data) && !is_bool($data[$key])) {
++                throw new Rejection('An advanced intake answer must be true or false.');
++            }
++        }
++        if (array_key_exists('confirmatory_lab', $data)
++            && ($data['confirmatory'] ?? null) !== ($data['confirmatory_lab'] !== '')) {
++            throw new Rejection('Check the saved sample and confirmatory lab answers.');
++        }
+@@ -405 +417 @@ final class Package
+-        // The validated schema uses ASCII object keys, strings, a bounded integer, arrays and null.
++        // The validated schema uses ASCII object keys, strings, booleans, a bounded integer, arrays and null.
+diff --git a/import.php b/import.php
+index f95a3f3..5ced47c 100644
+--- a/import.php
++++ b/import.php
+@@ -21,0 +22,4 @@ final class Import
++        'alert' => 'field_620d801d26527',
++        'flag' => 'field_620d804816af7',
++        'confirmatory' => 'field_5fc6c96bdb089',
++        'confirmatory_lab' => 'field_67fffac4dd6e5',
+@@ -250 +254,12 @@ final class Import
+-        $fields['sample_collection'] = AcfContract::collectionValue($active[AcfContract::COLLECTION_FIELD] ?? []);
++        $fields['sample_collection'] ??= AcfContract::collectionValue($active[AcfContract::COLLECTION_FIELD] ?? []);
++        foreach (['alert', 'flag'] as $name) {
++            if (isset($fields[$name])) {
++                $fields[$name] = $fields[$name] ? '1' : '0';
++            }
++        }
++        if (isset($fields['confirmatory'])) {
++            $fields['confirmatory'] = $fields['confirmatory'] ? 'yes' : 'no';
++        }
++        if (isset($fields['confirmatory_lab'])) {
++            $fields['confirmatory_lab'] = strtolower($fields['confirmatory_lab']);
++        }
+@@ -288 +302,0 @@ final class Import
+-            AcfContract::UNVERIFIED_COLLECTION => $fields['sample_collection'],
+@@ -291,0 +306,3 @@ final class Import
++        if (!isset($package->data['sample_collection'])) {
++            $meta[AcfContract::UNVERIFIED_COLLECTION] = $fields['sample_collection'];
++        }
+@@ -626,0 +644,3 @@ final class Import
++        if (!isset($meta[AcfContract::UNVERIFIED_COLLECTION])) {
++            $absent[] = AcfContract::UNVERIFIED_COLLECTION;
++        }

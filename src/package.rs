@@ -95,6 +95,30 @@ impl PreparedExport {
         });
     }
 
+    /// Keep earlier client messages intact. Use the first vacant or identical
+    /// draft name, subject to the normal conflict checks at publication.
+    ///
+    /// # Errors
+    /// Returns a conflict if no safe filename remains.
+    pub fn preserve_drafts(
+        &mut self,
+        mut available: impl FnMut(&str, &[u8]) -> bool,
+    ) -> Result<(), ExportError> {
+        let Some(draft) = self.outputs.last_mut().and_then(Arc::get_mut) else {
+            return Ok(());
+        };
+        let Some((stem, ext @ ("eml" | "txt"))) = draft.name.rsplit_once('.') else {
+            return Ok(());
+        };
+        if !available(&draft.name, &draft.bytes) {
+            draft.name = (2..=999)
+                .map(|n| format!("{stem}-{n}.{ext}"))
+                .find(|name| available(name, &draft.bytes))
+                .ok_or_else(|| ExportError::OutputNameConflict(draft.name.clone()))?;
+        }
+        Ok(())
+    }
+
     /// The exact filenames to show before writing or approving replacements.
     pub fn filenames(&self) -> impl ExactSizeIterator<Item = &str> {
         self.outputs.iter().map(|output| output.name.as_str())
@@ -119,6 +143,8 @@ impl PreparedExport {
 
 #[derive(Serialize)]
 pub struct Payload<'a> {
+    #[serde(flatten)]
+    intake: crate::ResultsIntake,
     pub(crate) submission_number: String,
     visit: u32,
     site: &'a str,
@@ -485,9 +511,18 @@ impl<'a> ReportingBatch<'a> {
             exported_at: instant,
             opus_source,
             spectra,
-            reports: _,
+            reports,
         } = self;
         let contact = visit_contact(samples, contact)?;
+        for (payload, report) in payloads.iter_mut().zip(reports) {
+            if !report.results.valid() {
+                return Err(invalid(
+                    "confirmatory lab",
+                    "Check the saved sample and lab selection.",
+                ));
+            }
+            payload.intake = report.results;
+        }
         let first = payloads
             .first()
             .ok_or_else(|| invalid("selection", "Select at least one sample."))?;
@@ -610,6 +645,7 @@ fn validate<'a>(
     }
 
     Ok(Payload {
+        intake: crate::ResultsIntake::default(),
         submission_number,
         visit: sample.visit,
         site,
